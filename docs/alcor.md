@@ -47,14 +47,21 @@ to `data/pseudo_depth/dav2_vitl/` (fp32, resumable: re-run the same command afte
 # time it first on 200 frames, then launch the full list (GPU booked for today)
 scripts/alcor/run.sh 2 dav2_nyu_time python3 scripts/make_pseudo_depth.py --dataset nyu --list splits/nyu_raw_triplets_train.txt --limit 200
 scripts/alcor/run.sh 2 dav2_nyu python3 scripts/make_pseudo_depth.py --dataset nyu --list splits/nyu_raw_triplets_train.txt
+scripts/alcor/run.sh 2 dav2_kitti python3 scripts/make_pseudo_depth.py --dataset kitti --list splits/kitti_raw_triplets_train.txt
 ```
 The weights (1.34 GB) are downloaded on first use to `cache/dav2/depth_anything_v2_vitl.pth`. If Hugging Face
 is not reachable from the lab, download them elsewhere and copy them there with `scp`.
 `--list splits/...` is relative to the data root: the lists live in `/mnt/hdd2/<user>/data/splits/`.
 
-Measured on the Tower GTX (28/11, NYU, GPU 2 = 1080 Ti, fp32): Hugging Face reachable, 2.0 frames/s,
-2.8 GB GPU memory, ~53 MB of PNG per 200 frames, so ~3.4 h and ~6.6 GB for the 24,863 NYU triplets.
-KITTI frames are wider (375 x 1242): time it with `--limit 200` before the full run (27,154 triplets).
+Measured on the Tower GTX (28/11, GPU 2 = 1080 Ti, fp32; Hugging Face reachable):
+
+| Dataset | Frames | frames/s | GPU memory | Disk | Time |
+|---|---|---|---|---|---|
+| NYU | 24,863 | 2.1 | 2.8 GB | 5.6 GB | 3.2 h (measured) |
+| KITTI | 27,154 | 0.57 | 6.0 GB | ~11.6 GB | ~13 h (from the 200-frame timing) |
+
+KITTI is ~3.7× slower: the model resizes the shorter side to 518 px keeping the aspect ratio, so a
+375 × 1242 frame becomes ~518 × 1715 (~3.5× the pixels of NYU). Both fit in one GPU-day.
 
 ## KITTI split lists (CPU, no booking)
 ```bash
