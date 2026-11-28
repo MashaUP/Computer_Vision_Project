@@ -72,8 +72,10 @@ Loading (`models/public_weights.py`, strict, `weights_only=True`):
   Eigen split, cap 80 m, median scaling): AbsRel 0.110, SqRel 0.794, RMSE 4.678, δ1 0.878. Ours (`median`):
   0.081, 0.451, 3.698, 0.924. The README table is on the Eigen split; its benchmark-split (652 frames) table only
   covers Flex-X-Large with least-squares alignment on dense GT.
-- **FlexDepth-Nano NYU:** no reference. The FlexDepth README only reports KITTI and Cityscapes, and these weights are
-  our own step-1 retraining.
+- **FlexDepth-Nano NYU:** no published reference (the FlexDepth README only reports KITTI and Cityscapes, and these
+  weights are our own step-1 retraining). Luca's step-1 evaluation of the same `weights_49` gives identical numbers to
+  the fourth decimal (`none` 0.845 / 0.000, `median` 0.1860 / 0.6690 / 0.7189, `scale_shift` 0.1522 / 0.6000 / 0.7779):
+  a consistency check of the pipeline on the same weights, not an external reference.
 
 ## Run times (CPU)
 `--device cpu` in a Podman container limited to 6 threads on `alcor-gtx`, while `dav2_nyu` ran on GPU 2. Wall-clock
