@@ -48,25 +48,28 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   `cache/public_weights/{bore,flexdepth_n_kitti}/` (not in git). The released FlexDepth checkpoints carry `thop`
   `total_ops`/`total_params` buffers, dropped by the loader since PR #9; their `encoder.pth` stores only
   height/width/use_stereo (192×640 for KITTI).
-- Depth Anything V2 Large on the lab (1080 Ti, fp32): released weights load strictly; NYU 2.0 frames/s, 2.8 GB peak,
-  ~53 MB of PNG per 200 frames. NYU full run (24,863 triplets) launched 28/11; KITTI not measured yet.
+- Depth Anything V2 Large pseudo-depth on the lab (1080 Ti, fp32), in `data/pseudo_depth/dav2_vitl/`:
+  NYU **done** (28/11): 24,863 PNG (16-bit), no frame missing, 5.6 GB, 3.2 h at 2.1 frames/s, 2.8 GB GPU memory.
+  KITTI timed (0.57 frames/s, 6.0 GB GPU memory, ~85 MB per 200 frames, PNG 1242×375): full run launched 28/11 ~16:40.
 - KITTI: layout on ALCOR verified (151 drives, 47,889 frames, annotated GT on the same drives); `--make_splits` run on
   28/11: 109 train / 14 val / 28 Eigen test drives, 27,154 train triplets, 652 test pairs; no test or val drive in any
   path of the train lists.
 - NYU: 24,863 train triplets. `<data root>/splits/` also holds `.bak` copies from 26/11 with 6 more lines, probably the lists
   from before the `ppm_ok` fix (c68b153, truncated raw frames skipped): to confirm, then remove.
 
-## Lab right now (28/11, 14:30)
-- GPU 2 (1080 Ti) is booked by Andrea for 28/11 and 29/11: job `dav2_nyu` (NYU pseudo-depth, ends ~15:40), then
-  `dav2_kitti_time` (`--limit 200`) and `dav2_kitti` (full KITTI, overnight, ~11-15 h estimated). Do not start
-  other jobs on GPU 2; check with `podman ps` and `tail -1 /mnt/hdd2/masciarelli/runs/<job>/stdout.log`.
+## Lab right now (28/11, 16:40)
+- GPU 2 (1080 Ti) is booked by Andrea for 28/11 and 29/11: job `dav2_kitti` (full KITTI pseudo-depth, 26,954 frames
+  to write, ~13 h, expected end 29/11 ~05:45 Italian time). Do not start other jobs on GPU 2; check with `podman ps`
+  and `tail -1 /mnt/hdd2/masciarelli/runs/dav2_kitti/stdout.log` (it ends with `done: 26954 frames`). If it stops,
+  re-run the same command: it skips the PNGs already written. Release the booking once it is done.
 - GPU 1 reports `ERR!` on fan / power and 100% utilisation with no process: avoid it (to report to the GPU admins).
 - GPU 0 (1080, 8 GB) is free. Test-set evaluations and list generation run on CPU (`run.sh cpu ...`), no booking.
 - On the lab the repository is only updated with `git pull` (no edits there); outputs go to
   `runs/` and `cache/`, and results reach `results/` through a PR.
 
 ## Next steps
-1. KITTI pseudo-depth on GPU 2 (timing, then full run); tick section 3.0 of `docs/experimental_plan.md`.
+1. When `dav2_kitti` is done: check 27,154 PNG and no `.tmp.png`, tick the KITTI item of section 3.0 in
+   `docs/experimental_plan.md`, release GPU 2.
 2. Compare our FlexDepth NYU step-2 numbers (`results/step2_public/flexdepth_nyu.json`) with Luca's evaluation.
 3. LeJEPA pilot (memory, time per epoch, `make_views` on GPU) for each encoder, locally on the RTX 5070 first;
    then the GPU-credit plan for the 12 pre-trainings and 54 decoder runs.

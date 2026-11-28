@@ -42,8 +42,8 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
 
 ### 3.0 Pseudo-depth targets for ZipDepth (Depth Anything V2 Large)
 - [x] Weights cached on the lab and loaded strictly; 200-frame timing on NYU (1080 Ti, fp32: 2.0 frames/s, 2.8 GB)
-- [ ] NYU, 24,863 frames (running on 28/11, ~3.4 h)
-- [ ] KITTI, 27,154 frames (time it first with `--limit 200`)
+- [x] NYU, 24,863 frames (28/11: 3.2 h at 2.1 frames/s, 5.6 GB, no frame missing)
+- [ ] KITTI, 27,154 frames (timed on 28/11: 0.57 frames/s, 6.0 GB GPU memory; full run launched 28/11, ~13 h)
 
 ### 3.1 SSL pre-training of the encoders (hook on the level-5 feature map)
 - [ ] **FlexDepth-Nano (YOLO11-N)**
