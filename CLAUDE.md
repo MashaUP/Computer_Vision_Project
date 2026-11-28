@@ -70,13 +70,12 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 ## Next steps
 1. When `dav2_kitti` is done: check 27,154 PNG and no `.tmp.png`, tick the KITTI item of section 3.0 in
    `docs/experimental_plan.md`, release GPU 2.
-2. Compare our FlexDepth NYU step-2 numbers (`results/step2_public/flexdepth_nyu.json`) with Luca's evaluation.
-3. LeJEPA pilot (memory, time per epoch, `make_views` on GPU) for each encoder, locally on the RTX 5070 first;
-   then the GPU-credit plan for the 12 pre-trainings and 54 decoder runs.
-4. Confirm and remove the NYU `.bak` lists.
+2. LeJEPA pre-training: asked Claudio (28/11) whether it is one per dataset (12) or one per model on NYU + KITTI
+   raw together (6). Before the first GPU run, a short CPU check (`main.py check`, a few pretrain steps); the first
+   real run (checkpoints + resume) doubles as the timing measurement for the GPU-credit plan (no separate pilot).
+3. Confirm and remove the NYU `.bak` lists.
 
 ## Open items
 - Step-3 loss: `photometric` (FlexDepth, BoRe) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
   is trained with the decoder in both. Not yet run as a training job on GPU.
-- Step 2: FlexDepth NYU has no published reference, compare with Luca's step-1 evaluation.
 - `make_views` takes ~65% of a training step on CPU; not measured on GPU yet.
