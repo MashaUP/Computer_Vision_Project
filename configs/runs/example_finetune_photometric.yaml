@@ -17,3 +17,6 @@ lr: 1.0e-4
 weight_decay: 1.0e-2
 batch_size: 16
 seed: 0
+# Random arm (protocol): init: random, no encoder_ckpt, BatchNorm re-estimated on the joint pre-training frames
+# bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
+# bn_image_size: [288, 384]   # image_size of the joint pre-training

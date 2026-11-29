@@ -83,9 +83,9 @@ lists were also checked on every path of every line.
 - 1 seed for now (same seed for every arm); mean and standard deviation if more seeds are added. Same training
   budget for every arm.
 - Frozen encoder always in eval mode (`DepthBaseline.freeze_encoder()`), so BatchNorm statistics never change.
-- Random arm: BatchNorm statistics re-estimated on unlabelled frames before freezing (`bn_list`). With joint
-  pre-training, proposed: the same balanced NYU + KITTI frames used by LeJEPA, so the three arms differ only
-  in the weights (to confirm).
+- Random arm: BatchNorm statistics re-estimated before freezing on the same balanced NYU + KITTI frames used by
+  LeJEPA (decided 29/11: `bn_lists` = the pre-training `train_lists`, `bn_image_size` = its `image_size`, same 4:3
+  KITTI crop), for both the NYU and the KITTI fine-tuning, so the three arms differ only in the weights.
 
 ## Numerics
 - Pascal GPUs train in fp32, newer GPUs in fp16 autocast, never bf16 (SIGReg diverged in bf16 in phase 1):

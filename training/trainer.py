@@ -76,6 +76,8 @@ class RunConfig:
     pseudo_teacher: str = "dav2_vitl"      # zipdepth: folder of <data root>/pseudo_depth/ (scripts/make_pseudo_depth.py)
     bn_recal_batches: int = 200
     bn_list: str | None = None             # random init: list of unlabelled frames for BatchNorm (default: train_list)
+    bn_lists: dict[str, str] | None = None  # random init (protocol): the joint pre-training frames {nyu: ..., kitti: ...}
+    bn_image_size: list[int] | None = None  # with bn_lists: the pre-training image_size (default: image_size)
     # optimisation (pretrain: recipe values unless set here)
     epochs: int | None = None
     batch_size: int = 32
@@ -342,13 +344,27 @@ class Trainer:
             state = torch.load(cfg.encoder_ckpt, map_location="cpu", weights_only=True)
             self.model.encoder.load_state_dict(state, strict=True)
         elif cfg.init == "random":
-            if cfg.bn_list is None:
-                print("[bn] warning: no bn_list, using the RGB frames of train_list (not unlabelled frames)")
-            check_list(_resolve(cfg.bn_list or cfg.train_list), cfg.dataset, "bn")
-            frames = ImageList(_resolve(cfg.bn_list or cfg.train_list), paths.data_root(), cfg.image_size)
-            frames.items = [it[:1] for it in frames.items]
-            loader = DataLoader(frames, batch_size=self.cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
-                                worker_init_fn=seed_worker, generator=torch.Generator().manual_seed(cfg.seed))
+            if cfg.bn_lists:
+                # same balanced NYU + KITTI frames (and crop) as the LeJEPA arms: the arms differ only in the weights
+                if cfg.bn_list:
+                    raise ValueError("set bn_list or bn_lists, not both")
+                for name, lst in cfg.bn_lists.items():
+                    if name not in DEPTH_SCALE:
+                        raise ValueError(f"bn_lists: unknown dataset {name!r} (expected nyu / kitti)")
+                    check_list(_resolve(lst), name, "bn")
+                frames = JointFrames({n: _resolve(lst) for n, lst in cfg.bn_lists.items()}, paths.data_root(),
+                                     cfg.bn_image_size or cfg.image_size)
+                sampler = BalancedEpochSampler(frames.sizes, cfg.batch_size, cfg.seed)
+                loader = DataLoader(frames, batch_size=cfg.batch_size, sampler=sampler, num_workers=cfg.num_workers,
+                                    worker_init_fn=seed_worker)
+            else:
+                if cfg.bn_list is None:
+                    print("[bn] warning: no bn_list, using the RGB frames of train_list (not unlabelled frames)")
+                check_list(_resolve(cfg.bn_list or cfg.train_list), cfg.dataset, "bn")
+                frames = ImageList(_resolve(cfg.bn_list or cfg.train_list), paths.data_root(), cfg.image_size)
+                frames.items = [it[:1] for it in frames.items]
+                loader = DataLoader(frames, batch_size=cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
+                                    worker_init_fn=seed_worker, generator=torch.Generator().manual_seed(cfg.seed))
             batches = (x for i, x in enumerate(loader) if i < cfg.bn_recal_batches)
             n = recalibrate_batchnorm(self.model.encode, self.model.encoder, batches, self.device)
             print(f"[bn] BatchNorm statistics re-estimated on {n} batches of unlabelled frames")

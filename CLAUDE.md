@@ -74,7 +74,8 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
    the real lists (no booking), e.g. `--set max_steps_per_epoch=2 epochs=1 batch_size=4 device=cpu`.
 2. First real pre-training on the lab (GPU booked): batch size that fits in fp32, time per epoch, then the
    GPU-credit plan for the 6 pre-trainings + 18 decoder runs.
-3. Random arm: decide the BatchNorm re-estimation frames (proposed: the same balanced NYU + KITTI frames).
+3. Random arm BatchNorm frames: **decided** (29/11): the joint pre-training frames (`bn_lists`, `bn_image_size`
+   in the fine-tuning config), on both NYU and KITTI fine-tuning.
 
 ## Open items
 - Step-3 loss: `photometric` (FlexDepth, BoRe) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`

@@ -73,15 +73,15 @@ frozen encoder with BN in `eval`; for ZipDepth-Base the fusion layer (0.3%, `cro
 together with the decoder. Loss as decided in section 0.
 
 - [ ] **FlexDepth-Nano** (NYU and KITTI)
-  - [ ] **Random**, with the BatchNorm statistics re-estimated on unlabelled frames
+  - [ ] **Random**, with the BatchNorm statistics re-estimated on the joint pre-training frames (`bn_lists`)
   - [ ] **LeJEPA classic**
   - [ ] **LeJEPA dense**
 - [ ] **ZipDepth-Base** (NYU and KITTI)
-  - [ ] **Random**, with the BatchNorm statistics re-estimated on unlabelled frames
+  - [ ] **Random**, with the BatchNorm statistics re-estimated on the joint pre-training frames (`bn_lists`)
   - [ ] **LeJEPA classic**
   - [ ] **LeJEPA dense**
 - [ ] **BoRe-Depth** (NYU and KITTI)
-  - [ ] **Random**, with the BatchNorm statistics re-estimated on unlabelled frames
+  - [ ] **Random**, with the BatchNorm statistics re-estimated on the joint pre-training frames (`bn_lists`)
   - [ ] **LeJEPA classic**
   - [ ] **LeJEPA dense**
 

@@ -271,3 +271,15 @@ def test_joint_pretrain_runs_resumes_and_is_refused_for_finetune(joint_roots):
               batch_size=2, num_workers=0, epochs=1, device="cpu")
     with pytest.raises(ValueError, match="one dataset"):
         Trainer(RunConfig(name="ft_joint", dataset="joint", **ft))
+
+
+def test_random_arm_bn_on_the_joint_frames(joint_roots, capsys):
+    _, runs = joint_roots
+    cfg = RunConfig(task="finetune", name="ft_bn_joint", model="meter", variant="xxs", dataset="nyu",
+                    train_list="pairs.txt", init="random", bn_lists={"nyu": "frames.txt", "kitti": "kitti_frames.txt"},
+                    bn_image_size=[128, 128], bn_recal_batches=2, epochs=1, warmup_epochs=1, image_size=[128, 192],
+                    batch_size=2, num_workers=0, max_steps_per_epoch=1, device="cpu")
+    Trainer(cfg).fit()
+    assert "re-estimated on 2 batches" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="not both"):
+        Trainer(RunConfig(**{**cfg.__dict__, "name": "ft_both", "bn_list": "frames.txt"}))
