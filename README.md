@@ -1,7 +1,7 @@
 # Lean Geometry: LeJEPA pre-training for lightweight monocular depth
 
-Does in-domain **LeJEPA** self-supervised pre-training give a lightweight depth encoder better
-features than random initialisation, at zero inference cost? We answer it with a controlled
+Does **LeJEPA** self-supervised pre-training on unlabelled frames of the target domains give a lightweight
+depth encoder better features than random initialisation, at zero inference cost? We answer it with a controlled
 comparison on three recent encoder-decoders (**FlexDepth**, **ZipDepth**, **BoRe-Depth**) plus
 **METER** from the course project, on **NYU Depth V2** and **KITTI**.
 
@@ -9,11 +9,12 @@ Sapienza University of Rome, ALCOR Lab. Supervision: Claudio Schiavella and Prof
 It continues Project 7 of the Computer Vision course ("Lean Geometry: Boosting Mobile MDE with LeJEPA").
 
 ## Protocol in one paragraph
-For every model and dataset: (1) the public weights are evaluated on the test sets as they are
-(FlexDepth on NYU is retrained by us); (2) the encoder is pre-trained with LeJEPA in two variants,
-**classic** (official recipe) and **dense** (METER recipe), on unlabelled NYU raw / KITTI raw frames
-with the test scenes excluded; (3) the encoder is **frozen** and only the decoder is trained, with
-the same procedure for three initialisations (random, LeJEPA classic, LeJEPA dense) and three seeds.
+For every model: (1) the public weights are evaluated on the NYU and KITTI test sets as they are
+(FlexDepth on NYU is retrained by us); (2) the encoder is pre-trained once with LeJEPA in two variants,
+**classic** (official recipe) and **dense** (METER recipe), on unlabelled NYU raw and KITTI raw frames
+together, with balanced batches and the test scenes excluded; (3) the encoder is **frozen** and only the
+decoder is trained, separately on NYU and on KITTI, with the same procedure for three initialisations
+(random, LeJEPA classic, LeJEPA dense), 1 seed for now. Zero-shot evaluation on unseen datasets comes later.
 Only the architectures are kept: method-specific heuristics are dropped. Details: [`docs/protocol.md`](docs/protocol.md).
 
 ## Repository layout
@@ -58,7 +59,9 @@ Detailed checklist: [`docs/experimental_plan.md`](docs/experimental_plan.md).
 | Step-2 evaluation of the reference weights ([`results/step2_public/`](results/step2_public/)) | done (28/11): FlexDepth NYU / KITTI, BoRe-Depth NYU / KITTI, ZipDepth NYU / KITTI |
 | KITTI preparation (`data/download/download_kitti.py --make_splits`) | done on the lab (28/11): 27,154 train triplets, 652 Eigen test pairs, leak-checked |
 | Depth Anything V2 pseudo-depth for ZipDepth (`scripts/make_pseudo_depth.py`) | done: NYU (28/11, 24,863 frames, 3.2 h on a 1080 Ti), KITTI (29/11, 27,154 frames, 13.1 h) |
-| LeJEPA pre-trainings (12) and decoder trainings (54) | next |
+| Joint balanced NYU + KITTI data for LeJEPA pre-training | next |
+| LeJEPA pre-trainings (6, NYU + KITTI together) and decoder trainings (18), 1 seed | after the joint data |
+| Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) | later |
 | NYU raw depth alignment | next |
 
 ## Running
