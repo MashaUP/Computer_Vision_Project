@@ -58,7 +58,7 @@ Measured on the Tower GTX (28/11, GPU 2 = 1080 Ti, fp32; Hugging Face reachable)
 | Dataset | Frames | frames/s | GPU memory | Disk | Time |
 |---|---|---|---|---|---|
 | NYU | 24,863 | 2.1 | 2.8 GB | 5.6 GB | 3.2 h (measured) |
-| KITTI | 27,154 | 0.57 | 6.0 GB | ~11.6 GB | ~13 h (from the 200-frame timing) |
+| KITTI | 27,154 | 0.58 | 6.0 GB | 11 GB | 13.1 h (measured) |
 
 KITTI is ~3.7× slower: the model resizes the shorter side to 518 px keeping the aspect ratio, so a
 375 × 1242 frame becomes ~518 × 1715 (~3.5× the pixels of NYU). Both fit in one GPU-day.
