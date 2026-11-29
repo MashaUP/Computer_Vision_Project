@@ -1,0 +1,18 @@
+# LeJEPA pre-training of the FlexDepth-Nano encoder on NYU raw + KITTI raw together (protocol, 28-29/11):
+# one run per model x variant (6 in total). Every batch is half NYU, half KITTI (BalancedEpochSampler);
+# NYU frames (480 x 640, 4:3) are resized to image_size, KITTI frames (375 x 1242) first get a random 4:3 crop
+# (375 x 500) and then the same resize (data.datasets.JointFrames). Paths are relative to the data root.
+# batch_size must be even; size it on the first real run (fp32 on the 1080 Ti).
+task: pretrain
+name: pretrain_flexdepth_joint_dense
+model: flexdepth
+variant: n
+dataset: joint
+recipe: dense               # classic | dense
+train_lists:
+  nyu: splits/nyu_raw_frames_stride10.txt
+  kitti: splits/kitti_raw_frames.txt
+image_size: [288, 384]      # 4:3, as the NYU frames
+batch_size: 64
+num_workers: 4
+seed: 0

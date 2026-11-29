@@ -121,18 +121,77 @@ def resize(x: torch.Tensor, size) -> torch.Tensor:
     return F.interpolate(x[None], size=tuple(size), mode="bilinear", align_corners=False, antialias=True)[0]
 
 
-class ImageList(Dataset):
-    """Unlabelled RGB frames resized to ``size`` (H, W)."""
+def random_aspect_crop(x: torch.Tensor, aspect_hw: float) -> torch.Tensor:
+    """Largest crop of ``x`` (C, H, W) with height / width = ``aspect_hw``, at a random position.
 
-    def __init__(self, list_file, root, size):
+    Joint pre-training (protocol, 29/11): a KITTI frame (375 x 1242) gives a random 375 x 500 crop for a 4:3
+    input, then the same resize as NYU. A frame that already has that aspect ratio is returned unchanged.
+    """
+    _, h, w = x.shape
+    if w * aspect_hw > h:                                   # too wide: crop the width
+        cw = max(1, round(h / aspect_hw))
+        if cw >= w:
+            return x
+        left = int(torch.randint(0, w - cw + 1, ()))
+        return x[:, :, left:left + cw]
+    ch = max(1, round(w * aspect_hw))                       # too tall (or exact): crop the height
+    if ch >= h:
+        return x
+    top = int(torch.randint(0, h - ch + 1, ()))
+    return x[:, top:top + ch, :]
+
+
+class ImageList(Dataset):
+    """Unlabelled RGB frames resized to ``size`` (H, W).
+
+    ``aspect_crop=True`` first takes a random crop with the aspect ratio of ``size`` (no distortion; used for
+    KITTI in the joint pre-training). Without it the whole frame is resized, as for NYU (already 4:3).
+    """
+
+    def __init__(self, list_file, root, size, aspect_crop: bool = False):
         self.items = read_list(list_file)
-        self.root, self.size = Path(root), tuple(size)
+        self.root, self.size, self.aspect_crop = Path(root), tuple(size), aspect_crop
 
     def __len__(self):
         return len(self.items)
 
     def __getitem__(self, i):
-        return resize(load_rgb(self.root / self.items[i][0]), self.size)
+        x = load_rgb(self.root / self.items[i][0])
+        if self.aspect_crop:
+            x = random_aspect_crop(x, self.size[0] / self.size[1])
+        return resize(x, self.size)
+
+
+JOINT_CROP = {"nyu": False, "kitti": True}   # joint pre-training: NYU resized as is, KITTI random 4:3 crop first
+
+
+class JointFrames(Dataset):
+    """Unlabelled frames of several datasets for the joint LeJEPA pre-training (NYU raw + KITTI raw).
+
+    Index ``i`` runs over the concatenation of the sources, in the order of ``lists``; ``sizes`` gives the
+    length of each source, for :class:`training.trainer.BalancedEpochSampler` (same number of frames of each
+    dataset in every batch).
+    """
+
+    def __init__(self, lists: dict[str, str | Path], root, size):
+        unknown = set(lists) - set(JOINT_CROP)
+        if unknown or len(lists) < 2:
+            raise ValueError(f"joint pre-training needs at least two of {sorted(JOINT_CROP)}, got {sorted(lists)}")
+        self.names = list(lists)
+        self.sources = [ImageList(lists[n], root, size, aspect_crop=JOINT_CROP[n]) for n in self.names]
+        self.sizes = [len(s) for s in self.sources]
+        if 0 in self.sizes:
+            raise ValueError(f"empty frame list in joint pre-training: {dict(zip(self.names, self.sizes))}")
+        self.offsets = [sum(self.sizes[:k]) for k in range(len(self.sizes))]
+
+    def __len__(self):
+        return sum(self.sizes)
+
+    def __getitem__(self, i):
+        for k in range(len(self.sources) - 1, -1, -1):
+            if i >= self.offsets[k]:
+                return self.sources[k][i - self.offsets[k]]
+        raise IndexError(i)
 
 
 class DepthPairs(Dataset):

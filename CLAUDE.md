@@ -13,6 +13,7 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - `python -m pytest -q` (CPU only, ~3 min)
 - `python main.py check [--device cuda|mps] [--models ...]`: smoke test of encoders + both LeJEPA recipes
 - `python main.py pretrain|finetune|evaluate --config configs/runs/<file>.yaml --set key=value`
+  (joint NYU + KITTI pre-training: `dataset: joint` + `train_lists`, see `configs/runs/example_pretrain_joint.yaml`)
 - `python main.py eval-public --model flexdepth|zipdepth|bore --dataset nyu|kitti --weights <path> --test-list splits/nyu_labeled_test.txt`
 - FlexDepth on NYU (original trainer, needs CUDA + `pip install '.[flexdepth-train]'`):
   `python scripts/train_flexdepth_nyu.py --name flexdepth_n_nyu [-- <extra FlexDepth options>]`
@@ -68,11 +69,11 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   `runs/` and `cache/`, and results reach `results/` through a PR.
 
 ## Next steps
-1. Joint balanced pre-training data (`docs/experimental_plan.md` 3.1): `task: pretrain` reads one list and one
-   dataset today. Add two lists (NYU raw frames, KITTI raw train frames, each checked by `check_list`), half-half
-   batches, NYU resized as today and KITTI random 4:3 crop (375 x 500) then the same resize, with CPU tests.
-2. A few pre-training steps on CPU for each encoder and variant (no booking); then the first real pre-training on
-   the lab, which also gives the time per epoch for the GPU-credit plan (6 pre-trainings + 18 decoder runs).
+1. Joint pre-training data: **done** (29/11, `dataset: joint`, `JointFrames` + `BalancedEpochSampler`), CPU tests
+   pass and 2 steps run for every encoder and variant on synthetic frames. Next: a few steps on CPU on the lab with
+   the real lists (no booking), e.g. `--set max_steps_per_epoch=2 epochs=1 batch_size=4 device=cpu`.
+2. First real pre-training on the lab (GPU booked): batch size that fits in fp32, time per epoch, then the
+   GPU-credit plan for the 6 pre-trainings + 18 decoder runs.
 3. Random arm: decide the BatchNorm re-estimation frames (proposed: the same balanced NYU + KITTI frames).
 
 ## Open items

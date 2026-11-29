@@ -1,6 +1,5 @@
 # Example: LeJEPA dense pre-training of the FlexDepth-Nano encoder on NYU raw frames (single dataset).
-# Protocol since 28/11: one pre-training per model x variant on NYU raw + KITTI raw together, balanced; the
-# joint data is not implemented yet (docs/experimental_plan.md 3.1), so this example still uses one dataset.
+# The protocol (since 28/11) pre-trains on NYU raw + KITTI raw together: see example_pretrain_joint.yaml.
 # Paths are relative to the data root.
 task: pretrain
 name: pretrain_flexdepth_nyu_dense
