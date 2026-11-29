@@ -51,7 +51,7 @@ budget call for them (Claudio, 28/11: "for now 1").
    "maybe later"). Candidates: SUN RGB-D, DIODE, Virtual KITTI 2. Which checkpoints and which split: to define
    when the main results are in.
 
-## Joint pre-training data (to implement, see `docs/experimental_plan.md` 3.1)
+## Joint pre-training data (`dataset: joint`, `configs/runs/example_pretrain_joint.yaml`)
 - Every batch holds the same number of NYU and KITTI frames, so neither dataset dominates (Claudio: balanced
   sampling; Luca: half-half batches). Frames come from `nyu_raw_frames_stride10.txt` and `kitti_raw_frames.txt` (KITTI train drives),
   both checked by `check_list` (no test or validation scene / drive).
@@ -63,6 +63,10 @@ budget call for them (Claudio, 28/11: "for now 1").
 - This is the Depth Anything V2 recipe (`sota/depth_anything_v2/metric_depth/dataset/`: resize keeping the aspect
   ratio until the shorter side reaches the crop size, then a random crop) with a 4:3 crop instead of a square one,
   so that NYU is not cropped. Depth Anything trains one dataset at a time, so the per-batch balancing is ours.
+- Implementation: `data.datasets.JointFrames` (sources + `random_aspect_crop`) and
+  `training.trainer.BalancedEpochSampler`. An epoch has `ceil(max(sizes) / (batch_size / 2))` batches: the larger
+  list is seen once, the smaller one is reshuffled and cycled, so both contribute the same number of frames;
+  deterministic per (seed, epoch) and resumable mid-epoch. `batch_size` must be even.
 
 ## Splits (lists in `<data root>/splits/`, generated on the lab)
 | Dataset | Train (raw triplets) | Validation | Test |

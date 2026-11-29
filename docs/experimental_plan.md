@@ -48,11 +48,12 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
 - [x] KITTI, 27,154 frames (28-29/11: 13.1 h at 0.58 frames/s, 6.0 GB GPU memory, 11 GB, no `.tmp.png` left)
 
 ### 3.1 SSL pre-training of the encoders (hook on the level-5 feature map), on NYU raw + KITTI raw together
-- [ ] **Joint balanced data for `task: pretrain`** (the trainer reads one list and one dataset today)
-  - [ ] Two frame lists (`nyu_raw_frames_stride10.txt`, `kitti_raw_frames.txt`), each checked by `check_list` for its dataset
-  - [ ] Every batch half NYU, half KITTI
-  - [ ] Same input for both: NYU frame resized as today (4:3, e.g. 288×384); KITTI random 4:3 crop (375×500) then the same resize; then the LeJEPA views (Depth Anything V2 recipe with a 4:3 crop)
-  - [ ] CPU tests; then a few pre-training steps on CPU for each encoder and variant (no GPU booking)
+- [x] **Joint balanced data for `task: pretrain`** (`dataset: joint`, `train_lists`; `configs/runs/example_pretrain_joint.yaml`)
+  - [x] Two frame lists (`nyu_raw_frames_stride10.txt`, `kitti_raw_frames.txt`), each checked by `check_list` for its dataset
+  - [x] Every batch half NYU, half KITTI (`BalancedEpochSampler`: larger list once per epoch, smaller one cycled)
+  - [x] Same input for both: NYU frame resized as today (4:3, e.g. 288×384); KITTI random 4:3 crop (375×500) then the same resize; then the LeJEPA views (Depth Anything V2 recipe with a 4:3 crop)
+  - [x] CPU tests (`tests/test_trainer.py`), and 2 joint pre-training steps on CPU for each encoder and variant on synthetic NYU-size / KITTI-size frames (29/11)
+  - [ ] A few steps on CPU on the lab with the real lists (no booking), then the first real pre-training (time per epoch, batch size that fits in fp32)
 - [ ] **FlexDepth-Nano (YOLO11-N)**
   - [ ] **LeJEPA classic** pre-training (pooled embedding)
   - [ ] **LeJEPA dense** pre-training (4×4 grid)

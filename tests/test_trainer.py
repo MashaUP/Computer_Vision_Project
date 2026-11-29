@@ -181,3 +181,93 @@ def test_check_list_rejects_test_and_val_scenes(tmp_path, monkeypatch, capsys):
     check_list(other, "nyu", "train")
     assert "do not name their scene" in capsys.readouterr().out
     check_list(lst, "kitti", "train")                                      # KITTI: not checked yet
+
+
+# ---------------------------------------------------------------- joint NYU + KITTI pre-training
+from data.datasets import JointFrames, random_aspect_crop          # noqa: E402
+from training.trainer import BalancedEpochSampler                   # noqa: E402
+
+
+def test_random_aspect_crop_kitti_to_4_3_and_nyu_unchanged():
+    kitti = torch.rand(3, 375, 1242)
+    seen = set()
+    for _ in range(20):
+        c = random_aspect_crop(kitti, 288 / 384)
+        assert c.shape == (3, 375, 500)
+        # the crop is a contiguous window of the frame: find its left offset
+        left = next(x for x in range(1242 - 500 + 1) if torch.equal(kitti[:, :, x:x + 500], c))
+        seen.add(left)
+    assert len(seen) > 1                                             # random position
+    nyu = torch.rand(3, 480, 640)
+    assert random_aspect_crop(nyu, 288 / 384) is nyu                 # already 4:3: untouched
+    tall = torch.rand(3, 600, 400)
+    assert random_aspect_crop(tall, 0.75).shape == (3, 300, 400)
+
+
+def test_balanced_sampler_half_half_every_batch_and_resume():
+    sizes, bs = [10, 4], 4                                           # source 0 = 0..9, source 1 = 10..13
+    s = BalancedEpochSampler(sizes, bs, seed=3)
+    assert s.n_batches == 5 and s.epoch_len == 20
+    flat = list(s)
+    batches = [flat[i:i + bs] for i in range(0, len(flat), bs)]
+    for b in batches:
+        assert sum(i < 10 for i in b) == 2 and sum(i >= 10 for i in b) == 2
+    assert sorted(i for i in flat if i < 10) == list(range(10))     # largest source: each frame once
+    small = [i for i in flat if i >= 10]
+    assert set(small) == set(range(10, 14)) and len(small) == 10    # smaller source cycled
+    assert flat == list(BalancedEpochSampler(sizes, bs, seed=3))    # deterministic
+    s.set(1)
+    assert list(s) != flat                                           # new order every epoch
+    s.set(0, start=8)
+    assert list(s) == flat[8:] and len(s) == 12                      # resume mid-epoch
+    with pytest.raises(ValueError, match="multiple of 2"):
+        BalancedEpochSampler(sizes, 3, seed=0)
+
+
+@pytest.fixture
+def joint_roots(roots):
+    data, runs = roots
+    (data / "kitti").mkdir()
+    rng = np.random.default_rng(1)
+    lines = []
+    for i in range(6):                                               # KITTI-like frames, much wider than 4:3
+        Image.fromarray(rng.integers(0, 255, (60, 200, 3), dtype=np.uint8)).save(data / f"kitti/{i}.png")
+        lines.append(f"kitti/{i}.png")
+    (data / "kitti_frames.txt").write_text("\n".join(lines))
+    return data, runs
+
+
+def test_joint_frames_shapes_and_order(joint_roots):
+    data, _ = joint_roots
+    ds = JointFrames({"nyu": data / "frames.txt", "kitti": data / "kitti_frames.txt"}, data, (96, 128))
+    assert ds.names == ["nyu", "kitti"] and ds.sizes == [8, 6] and len(ds) == 14
+    for i in (0, 7, 8, 13):
+        assert ds[i].shape == (3, 96, 128)
+    with pytest.raises(ValueError, match="at least two"):
+        JointFrames({"nyu": data / "frames.txt"}, data, (96, 128))
+
+
+def test_joint_pretrain_runs_resumes_and_is_refused_for_finetune(joint_roots):
+    _, runs = joint_roots
+    lists = {"nyu": "frames.txt", "kitti": "kitti_frames.txt"}
+    cfg = _pretrain_cfg(name="joint", dataset="joint", train_list="", train_lists=lists, batch_size=4,
+                        epochs=2, max_steps_per_epoch=None)
+    first = Trainer(cfg)
+    assert isinstance(first.sampler, BalancedEpochSampler) and first.sampler.epoch_len == 16  # ceil(8 / 2) = 4 batches x 4
+    first.epochs = 1
+    first.fit()
+    tr = Trainer(cfg)                                                # resumes the joint run
+    assert tr.epoch == 1 and tr.step == 4
+    tr.fit()
+    rows = list(csv.DictReader(open(runs / "joint/metrics.csv")))
+    assert [r["epoch"] for r in rows] == ["0", "1"] and rows[-1]["step"] == "8"
+    assert (runs / "joint/encoder.pt").exists()
+
+    with pytest.raises(ValueError, match="train_lists"):
+        Trainer(_pretrain_cfg(name="joint_bad", dataset="joint", train_list=""))
+    with pytest.raises(ValueError, match="multiple of 2"):
+        Trainer(_pretrain_cfg(name="joint_odd", dataset="joint", train_list="", train_lists=lists, batch_size=3))
+    ft = dict(task="finetune", model="meter", variant="xxs", train_list="pairs.txt", image_size=[128, 192],
+              batch_size=2, num_workers=0, epochs=1, device="cpu")
+    with pytest.raises(ValueError, match="one dataset"):
+        Trainer(RunConfig(name="ft_joint", dataset="joint", **ft))

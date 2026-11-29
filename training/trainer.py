@@ -36,7 +36,7 @@ import torch.nn.functional as F
 import yaml
 from torch.utils.data import DataLoader, Dataset, Sampler
 
-from data.datasets import DepthPairs, ImageList, PseudoDepthList, TripletList, check_list
+from data.datasets import DepthPairs, ImageList, JointFrames, PseudoDepthList, TripletList, check_list
 from evaluation.metrics import CAPS, METRICS, MIN_DEPTH, depth_metrics, mean_metrics
 from models.baselines import build_model
 from models.public_weights import load_public_weights
@@ -59,8 +59,9 @@ class RunConfig:
     name: str                              # run directory name
     model: str                             # flexdepth | zipdepth | bore | meter
     variant: str | None = None
-    dataset: str = "nyu"                   # nyu | kitti
+    dataset: str = "nyu"                   # nyu | kitti | joint (pretrain only: NYU raw + KITTI raw, balanced)
     train_list: str = ""                   # list file (absolute, or relative to the data root)
+    train_lists: dict[str, str] | None = None  # dataset 'joint': {nyu: frames list, kitti: frames list}
     val_list: str | None = None
     image_size: list[int] = field(default_factory=lambda: [256, 320])  # (H, W) fed to the network
     crop: list[int] | None = None          # finetune: random crop at full resolution (KITTI: [352, 1216])
@@ -128,6 +129,54 @@ class EpochSampler(Sampler):
     def __len__(self):
         return self.n - self.start
 
+    @property
+    def epoch_len(self) -> int:
+        return self.n
+
+
+class BalancedEpochSampler(Sampler):
+    """Joint pre-training: every batch takes ``batch_size / len(sizes)`` samples from each source.
+
+    Indices refer to a concatenation of the sources (:class:`data.datasets.JointFrames`). An epoch has
+    ``ceil(max(sizes) / per_source)`` batches: the largest source is seen once, the smaller ones are reshuffled
+    and cycled when they run out, so no dataset prevails. Deterministic per (seed, epoch); ``start`` resumes
+    mid-epoch as in :class:`EpochSampler` (batches are consecutive blocks of ``batch_size`` indices).
+    """
+
+    def __init__(self, sizes: list[int], batch_size: int, seed: int):
+        if batch_size % len(sizes):
+            raise ValueError(f"joint pre-training: batch_size {batch_size} must be a multiple of {len(sizes)} "
+                             "(same number of frames of each dataset per batch)")
+        self.sizes, self.batch_size, self.seed = list(sizes), batch_size, seed
+        self.per_source = batch_size // len(sizes)
+        self.n_batches = math.ceil(max(sizes) / self.per_source)
+        self.offsets = [sum(sizes[:k]) for k in range(len(sizes))]
+        self.epoch, self.start = 0, 0
+
+    def set(self, epoch: int, start: int = 0):
+        self.epoch, self.start = epoch, start
+
+    def _source_order(self, k: int) -> torch.Tensor:
+        need, n = self.n_batches * self.per_source, self.sizes[k]
+        g = torch.Generator().manual_seed((self.seed * 1000 + self.epoch) * 16 + k)
+        perms = [torch.randperm(n, generator=g) for _ in range(math.ceil(need / n))]
+        return torch.cat(perms)[:need] + self.offsets[k]
+
+    def _flat(self) -> list[int]:
+        orders = [self._source_order(k) for k in range(len(self.sizes))]
+        blocks = [o.view(self.n_batches, self.per_source) for o in orders]
+        return torch.cat(blocks, dim=1).reshape(-1).tolist()   # batch b = [source 0 block b, source 1 block b, ...]
+
+    def __iter__(self):
+        return iter(self._flat()[self.start:])
+
+    def __len__(self):
+        return self.epoch_len - self.start
+
+    @property
+    def epoch_len(self) -> int:
+        return self.n_batches * self.batch_size
+
 
 def _resolve(p: str | None) -> Path | None:
     if p is None:
@@ -186,7 +235,7 @@ class Trainer:
         self.device = pick_device(cfg.device)
         self.precision = precision_for(self.device)
         self.model = build_model(cfg.model, cfg.variant).to(self.device)
-        self.cap = CAPS[cfg.dataset]
+        self.cap = CAPS.get(cfg.dataset)       # None for the joint pre-training (no depth there)
         if cfg.task == "pretrain":
             self._setup_pretrain()
         elif cfg.task == "finetune":
@@ -196,7 +245,8 @@ class Trainer:
         self.opt = torch.optim.AdamW(self.params, lr=self.lr, weight_decay=self.wd)
         self.sched = _schedule(self.opt, self.epochs, self.warmup, self.eta_min_ratio, self.lr)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.precision == "fp16-mixed")
-        self.sampler = EpochSampler(len(self.train_set), cfg.seed)
+        self.sampler = (BalancedEpochSampler(self.train_set.sizes, cfg.batch_size, cfg.seed)
+                        if isinstance(self.train_set, JointFrames) else EpochSampler(len(self.train_set), cfg.seed))
         self.epoch, self.batch_in_epoch, self.step = 0, 0, 0
         self.sums, self.n = {}, 0      # running train means of the current epoch
         self.last_ckpt = self.dir / "last.ckpt"
@@ -220,8 +270,22 @@ class Trainer:
         self.lr, self.wd = self._hp("lr", self.recipe.lr), self._hp("weight_decay", self.recipe.weight_decay)
         self.epochs, self.warmup = self._hp("epochs", self.recipe.epochs), self._hp("warmup_epochs", self.recipe.warmup_epochs)
         self.eta_min_ratio = self._hp("eta_min_ratio", self.recipe.eta_min_ratio)
-        check_list(_resolve(cfg.train_list), cfg.dataset, "pretrain")
-        self.train_set: Dataset = ImageList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size)
+        if cfg.dataset == "joint":
+            if not cfg.train_lists:
+                raise ValueError("dataset 'joint' needs train_lists: {nyu: <frames list>, kitti: <frames list>}")
+            for name, lst in cfg.train_lists.items():
+                if name not in DEPTH_SCALE:
+                    raise ValueError(f"train_lists: unknown dataset {name!r} (expected nyu / kitti)")
+                check_list(_resolve(lst), name, "pretrain")
+            self.train_set: Dataset = JointFrames({n: _resolve(lst) for n, lst in cfg.train_lists.items()},
+                                                  paths.data_root(), cfg.image_size)
+            print("[data] joint pre-training: " + ", ".join(
+                f"{n} {k} frames" for n, k in zip(self.train_set.names, self.train_set.sizes)))
+        else:
+            if cfg.train_lists:
+                raise ValueError("train_lists is only for dataset 'joint'; use train_list")
+            check_list(_resolve(cfg.train_list), cfg.dataset, "pretrain")
+            self.train_set = ImageList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size)
         self.val_set = None
 
     def _setup_finetune(self):
@@ -232,6 +296,9 @@ class Trainer:
             raise ValueError(f"loss 'zipdepth' is ZipDepth's own loss (affine-invariant inverse depth), not for {cfg.model!r}")
         if cfg.model == "zipdepth" and cfg.loss == "photometric":
             print("[loss] warning: the protocol trains ZipDepth with its own loss (loss: zipdepth), not photometric")
+        if cfg.dataset not in DEPTH_SCALE or cfg.train_lists:
+            raise ValueError(f"fine-tuning runs on one dataset (nyu / kitti), got dataset {cfg.dataset!r}"
+                             + (" with train_lists" if cfg.train_lists else ""))
         scale = DEPTH_SCALE[cfg.dataset]
         check_list(_resolve(cfg.train_list), cfg.dataset, "train")
         if cfg.val_list:
@@ -362,7 +429,7 @@ class Trainer:
 
     def fit(self):
         cfg = self.cfg
-        bpe = math.ceil(len(self.train_set) / cfg.batch_size)
+        bpe = math.ceil(self.sampler.epoch_len / cfg.batch_size)
         if cfg.max_steps_per_epoch:
             bpe = min(bpe, cfg.max_steps_per_epoch)
         print(f"[run] {cfg.name}: {cfg.task} {cfg.model} on {cfg.dataset} | device {self.device} "

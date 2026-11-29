@@ -59,7 +59,7 @@ Detailed checklist: [`docs/experimental_plan.md`](docs/experimental_plan.md).
 | Step-2 evaluation of the reference weights ([`results/step2_public/`](results/step2_public/)) | done (28/11): FlexDepth NYU / KITTI, BoRe-Depth NYU / KITTI, ZipDepth NYU / KITTI |
 | KITTI preparation (`data/download/download_kitti.py --make_splits`) | done on the lab (28/11): 27,154 train triplets, 652 Eigen test pairs, leak-checked |
 | Depth Anything V2 pseudo-depth for ZipDepth (`scripts/make_pseudo_depth.py`) | done: NYU (28/11, 24,863 frames, 3.2 h on a 1080 Ti), KITTI (29/11, 27,154 frames, 13.1 h) |
-| Joint balanced NYU + KITTI data for LeJEPA pre-training | next |
+| Joint balanced NYU + KITTI data for LeJEPA pre-training (`dataset: joint`) | done (29/11), CPU-tested |
 | LeJEPA pre-trainings (6, NYU + KITTI together) and decoder trainings (18), 1 seed | after the joint data |
 | Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) | later |
 | NYU raw depth alignment | next |
