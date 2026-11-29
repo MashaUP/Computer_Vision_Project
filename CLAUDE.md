@@ -50,30 +50,25 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   height/width/use_stereo (192×640 for KITTI).
 - Depth Anything V2 Large pseudo-depth on the lab (1080 Ti, fp32), in `data/pseudo_depth/dav2_vitl/`:
   NYU **done** (28/11): 24,863 PNG (16-bit), no frame missing, 5.6 GB, 3.2 h at 2.1 frames/s, 2.8 GB GPU memory.
-  KITTI timed (0.57 frames/s, 6.0 GB GPU memory, ~85 MB per 200 frames, PNG 1242×375): full run launched 28/11 ~16:40.
+  KITTI **done** (29/11): 27,154 PNG (16-bit, 1242×375), no `.tmp.png`, 11 GB, 13.1 h at 0.58 frames/s, 6.0 GB GPU memory.
 - KITTI: layout on ALCOR verified (151 drives, 47,889 frames, annotated GT on the same drives); `--make_splits` run on
   28/11: 109 train / 14 val / 28 Eigen test drives, 27,154 train triplets, 652 test pairs; no test or val drive in any
   path of the train lists.
 - NYU: 24,863 train triplets. `<data root>/splits/` also holds `.bak` copies from 26/11 with 6 more lines, probably the lists
   from before the `ppm_ok` fix (c68b153, truncated raw frames skipped): to confirm, then remove.
 
-## Lab right now (28/11, 16:40)
-- GPU 2 (1080 Ti) is booked by Andrea for 28/11 and 29/11: job `dav2_kitti` (full KITTI pseudo-depth, 26,954 frames
-  to write, ~13 h, expected end 29/11 ~05:45 Italian time). Do not start other jobs on GPU 2; check with `podman ps`
-  and `tail -1 /mnt/hdd2/masciarelli/runs/dav2_kitti/stdout.log` (it ends with `done: 26954 frames`). If it stops,
-  re-run the same command: it skips the PNGs already written. Release the booking once it is done.
+## Lab right now (29/11)
+- No job running. The 28-29/11 booking of GPU 2 (Andrea) was for the pseudo-depth jobs, now finished: released.
 - GPU 1 reports `ERR!` on fan / power and 100% utilisation with no process: avoid it (to report to the GPU admins).
 - GPU 0 (1080, 8 GB) is free. Test-set evaluations and list generation run on CPU (`run.sh cpu ...`), no booking.
 - On the lab the repository is only updated with `git pull` (no edits there); outputs go to
   `runs/` and `cache/`, and results reach `results/` through a PR.
 
 ## Next steps
-1. When `dav2_kitti` is done: check 27,154 PNG and no `.tmp.png`, tick the KITTI item of section 3.0 in
-   `docs/experimental_plan.md`, release GPU 2.
-2. LeJEPA pre-training: asked Claudio (28/11) whether it is one per dataset (12) or one per model on NYU + KITTI
+1. LeJEPA pre-training: asked Claudio (28/11) whether it is one per dataset (12) or one per model on NYU + KITTI
    raw together (6). Before the first GPU run, a short CPU check (`main.py check`, a few pretrain steps); the first
    real run (checkpoints + resume) doubles as the timing measurement for the GPU-credit plan (no separate pilot).
-3. Confirm and remove the NYU `.bak` lists.
+2. Confirm and remove the NYU `.bak` lists.
 
 ## Open items
 - Step-3 loss: `photometric` (FlexDepth, BoRe) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
