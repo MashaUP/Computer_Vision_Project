@@ -1,8 +1,12 @@
 # Comparison protocol
 
 ## Question
-Does in-domain LeJEPA pre-training of a lightweight encoder improve monocular depth estimation over
-random initialisation, when the encoder is then frozen and only the decoder is trained?
+Does LeJEPA pre-training of a lightweight encoder, on unlabelled frames of both target domains (NYU raw and
+KITTI raw together), improve monocular depth estimation over random initialisation, when the encoder is then
+frozen and only the decoder is trained on each dataset?
+
+Protocol as agreed with Claudio Schiavella (email of 28/11 + messages of 28/11 evening): one joint pre-training
+per model and variant, 1 seed for now, zero-shot evaluation on unseen datasets later.
 
 ## Models
 | Model | Encoder | Decoder | Pyramid (channels, finest to deepest) | Native output |
@@ -15,10 +19,11 @@ random initialisation, when the encoder is then frozen and only the decoder is t
 Numbers measured on the pinned commits (`tests/test_baselines.py`). Decoders differ by about 20x,
 so LeJEPA gains are compared **within** each model, not across models.
 
-## Steps (per model, per dataset)
+## Steps (per model)
 1. **Public weights**, evaluated on the test sets without retraining (FlexDepth on NYU: retrained by us).
-2. **LeJEPA pre-training** of the encoder on the deepest map (stride 32), on unlabelled frames of
-   NYU raw / KITTI raw with the test scenes excluded, one pre-training per dataset:
+2. **LeJEPA pre-training** of the encoder on the deepest map (stride 32), **once per model and variant on
+   NYU raw and KITTI raw together** (decided 28/11, replaces "one pre-training per dataset"), with test and
+   validation scenes / drives of both datasets excluded and balanced sampling (see *Joint pre-training data*):
    - classic: official recipe, [`configs/lejepa/classic.yaml`](../configs/lejepa/classic.yaml);
    - dense: METER recipe (lambda 0.02, lr 5e-3, 4x4 grid), [`configs/lejepa/dense.yaml`](../configs/lejepa/dense.yaml);
    - `classic_phase1.yaml` / `dense_phase1.yaml` reproduce the course-project code exactly: same views,
@@ -26,7 +31,8 @@ so LeJEPA gains are compared **within** each model, not across models.
      differs from `dense_phase1` only in drawing crops and colour augmentation per image (phase 1 drew
      one set of parameters for the whole batch).
 3. **Frozen encoder, decoder-only training**, identical procedure for the three initialisations
-   (random, LeJEPA classic, LeJEPA dense), 3 seeds each (`training/trainer.py`, `task: finetune`).
+   (random, LeJEPA classic, LeJEPA dense), **separately on NYU and on KITTI**, **1 seed for now**
+   (`training/trainer.py`, `task: finetune`). The same jointly pre-trained encoder is used for both datasets.
    - Loss (decided 28/11): the original loss of each model. FlexDepth and BoRe-Depth: photometric
      self-supervised loss on frame triplets (`training/photometric.py`, `loss: photometric`). ZipDepth:
      its own `ZipDepthLoss` (SSI after median/MAD normalisation + 4-scale gradient matching, weights 1 / 2)
@@ -36,8 +42,27 @@ so LeJEPA gains are compared **within** each model, not across models.
    - ZipDepth's output is affine-invariant inverse depth: its validation uses scale-and-shift, and its
      test numbers are read after scale-and-shift (median scaling is reported but not meaningful).
 
-Totals: 12 pre-trainings (3 models x 2 variants x 2 datasets) and 54 decoder trainings
-(3 x 3 initialisations x 3 seeds x 2 datasets), plus FlexDepth on NYU and the public-weight evaluation.
+Totals (1 seed): **6 pre-trainings** (3 models x 2 variants, each on NYU + KITTI) and **18 decoder trainings**
+(3 models x 3 initialisations x 2 datasets), i.e. 24 training runs, each decoder evaluated on the test set of its
+dataset; plus FlexDepth on NYU and the public-weight evaluation (done). More seeds only if the results and the GPU
+budget call for them (Claudio, 28/11: "for now 1").
+
+4. **Later: zero-shot evaluation** on a dataset never seen in pre-training or fine-tuning (Claudio, 28/11:
+   "maybe later"). Candidates: SUN RGB-D, DIODE, Virtual KITTI 2. Which checkpoints and which split: to define
+   when the main results are in.
+
+## Joint pre-training data (to implement, see `docs/experimental_plan.md` 3.1)
+- Every batch holds the same number of NYU and KITTI frames, so neither dataset dominates (Claudio: balanced
+  sampling; Luca: half-half batches). Frames come from `nyu_raw_frames_stride10.txt` and `kitti_raw_frames.txt` (KITTI train drives),
+  both checked by `check_list` (no test or validation scene / drive).
+- Same input size and shape for both datasets (Luca's proposal, 29/11): **NYU unchanged**, the whole 4:3 frame
+  resized to the pre-training size (e.g. 288 x 384); **KITTI: a random 4:3 crop first** (375 x 500 out of
+  375 x 1242, a new position every time), then the same resize as NYU. The LeJEPA views are drawn from that
+  image, as today. No distortion, NYU keeps its full field of view, KITTI loses horizontal context (an accepted
+  limit, also in Depth Anything).
+- This is the Depth Anything V2 recipe (`sota/depth_anything_v2/metric_depth/dataset/`: resize keeping the aspect
+  ratio until the shorter side reaches the crop size, then a random crop) with a 4:3 crop instead of a square one,
+  so that NYU is not cropped. Depth Anything trains one dataset at a time, so the per-batch balancing is ours.
 
 ## Splits (lists in `<data root>/splits/`, generated on the lab)
 | Dataset | Train (raw triplets) | Validation | Test |
@@ -51,9 +76,12 @@ lists were also checked on every path of every line.
 ## Fairness rules
 - Same test sets (NYU 654, KITTI 652 annotated), same crops (Eigen / Garg) and depth caps (10 m / 80 m).
 - Metrics after median scaling and after scale-and-shift (on inverse depth): [`evaluation/metrics.py`](../evaluation/metrics.py).
-- Mean and standard deviation over 3 seeds; same training budget for every arm.
+- 1 seed for now (same seed for every arm); mean and standard deviation if more seeds are added. Same training
+  budget for every arm.
 - Frozen encoder always in eval mode (`DepthBaseline.freeze_encoder()`), so BatchNorm statistics never change.
-- Random arm: BatchNorm statistics re-estimated on unlabelled frames before freezing.
+- Random arm: BatchNorm statistics re-estimated on unlabelled frames before freezing (`bn_list`). With joint
+  pre-training, proposed: the same balanced NYU + KITTI frames used by LeJEPA, so the three arms differ only
+  in the weights (to confirm).
 
 ## Numerics
 - Pascal GPUs train in fp32, newer GPUs in fp16 autocast, never bf16 (SIGReg diverged in bf16 in phase 1):

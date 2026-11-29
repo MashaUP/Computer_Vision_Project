@@ -2,7 +2,9 @@
 
 FlexDepth-Nano, ZipDepth-Base, BoRe-Depth. Evaluation on NYU Depth V2 (654) and KITTI (652).
 
-Editable version of the former `piano_sperimentale_lejepa.pdf` (Luca, 27/11), updated on 28/11.
+Editable version of the former `piano_sperimentale_lejepa.pdf` (Luca, 27/11), updated on 29/11 with Claudio's
+changes of 28/11: one joint pre-training per model and variant on NYU raw + KITTI raw (balanced), 1 seed for now,
+zero-shot evaluation later.
 Tick a box in the same commit that completes the item. Protocol details: [`protocol.md`](protocol.md).
 
 ## 0. Prerequisites, decisions and common setup
@@ -38,14 +40,19 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
   - [x] Evaluate on NYU (654) and KITTI (652) (256×320, 256×832; `results/step2_public/`)
 - [x] Save all step-2 numbers (FlexDepth NYU included) in `results/` as JSON / CSV (`results/step2_public/`)
 
-## 3. LeJEPA SSL pre-training and decoder fine-tuning (3 seeds)
+## 3. LeJEPA SSL pre-training and decoder fine-tuning (1 seed for now)
 
 ### 3.0 Pseudo-depth targets for ZipDepth (Depth Anything V2 Large)
 - [x] Weights cached on the lab and loaded strictly; 200-frame timing on NYU (1080 Ti, fp32: 2.0 frames/s, 2.8 GB)
 - [x] NYU, 24,863 frames (28/11: 3.2 h at 2.1 frames/s, 5.6 GB, no frame missing)
 - [x] KITTI, 27,154 frames (28-29/11: 13.1 h at 0.58 frames/s, 6.0 GB GPU memory, 11 GB, no `.tmp.png` left)
 
-### 3.1 SSL pre-training of the encoders (hook on the level-5 feature map)
+### 3.1 SSL pre-training of the encoders (hook on the level-5 feature map), on NYU raw + KITTI raw together
+- [ ] **Joint balanced data for `task: pretrain`** (the trainer reads one list and one dataset today)
+  - [ ] Two frame lists (`nyu_raw_frames_stride10.txt`, `kitti_raw_frames.txt`), each checked by `check_list` for its dataset
+  - [ ] Every batch half NYU, half KITTI
+  - [ ] Same input for both: NYU frame resized as today (4:3, e.g. 288×384); KITTI random 4:3 crop (375×500) then the same resize; then the LeJEPA views (Depth Anything V2 recipe with a 4:3 crop)
+  - [ ] CPU tests; then a few pre-training steps on CPU for each encoder and variant (no GPU booking)
 - [ ] **FlexDepth-Nano (YOLO11-N)**
   - [ ] **LeJEPA classic** pre-training (pooled embedding)
   - [ ] **LeJEPA dense** pre-training (4×4 grid)
@@ -56,30 +63,39 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
   - [ ] **LeJEPA classic** pre-training (pooled embedding)
   - [ ] **LeJEPA dense** pre-training (4×4 grid)
 
-One pre-training per dataset (NYU raw, KITTI raw): 12 in total.
+One pre-training per model and variant on both datasets, 1 seed: **6 in total**. The first real run also gives
+the time per epoch for the GPU-credit plan.
 
-### 3.2 Decoder-only fine-tuning with a frozen encoder (3 seeds per arm)
-For every model and dataset: same trainer, frozen encoder with BN in `eval`; for ZipDepth-Base the fusion
-layer (0.3%, `cross_scale.low_to_high`) is trained together with the decoder. Loss as decided in section 0.
+### 3.2 Decoder-only fine-tuning with a frozen encoder (1 seed per arm for now)
+For every model, **separately on NYU and on KITTI**, with the same jointly pre-trained encoder: same trainer,
+frozen encoder with BN in `eval`; for ZipDepth-Base the fusion layer (0.3%, `cross_scale.low_to_high`) is trained
+together with the decoder. Loss as decided in section 0.
 
 - [ ] **FlexDepth-Nano** (NYU and KITTI)
-  - [ ] **Random** (3 seeds), with the BatchNorm statistics re-estimated on unlabelled frames
-  - [ ] **LeJEPA classic** (3 seeds)
-  - [ ] **LeJEPA dense** (3 seeds)
+  - [ ] **Random**, with the BatchNorm statistics re-estimated on unlabelled frames
+  - [ ] **LeJEPA classic**
+  - [ ] **LeJEPA dense**
 - [ ] **ZipDepth-Base** (NYU and KITTI)
-  - [ ] **Random** (3 seeds), with the BatchNorm statistics re-estimated on unlabelled frames
-  - [ ] **LeJEPA classic** (3 seeds)
-  - [ ] **LeJEPA dense** (3 seeds)
+  - [ ] **Random**, with the BatchNorm statistics re-estimated on unlabelled frames
+  - [ ] **LeJEPA classic**
+  - [ ] **LeJEPA dense**
 - [ ] **BoRe-Depth** (NYU and KITTI)
-  - [ ] **Random** (3 seeds), with the BatchNorm statistics re-estimated on unlabelled frames
-  - [ ] **LeJEPA classic** (3 seeds)
-  - [ ] **LeJEPA dense** (3 seeds)
+  - [ ] **Random**, with the BatchNorm statistics re-estimated on unlabelled frames
+  - [ ] **LeJEPA classic**
+  - [ ] **LeJEPA dense**
 
-54 decoder trainings in total.
+3 models x 3 initialisations x 2 datasets, 1 seed: **18 decoder trainings in total**.
 
 ## 4. Final evaluation and comparative analysis
 - [ ] Evaluate every step-3 checkpoint on NYU (654) and KITTI (652) with the unified protocol
-- [ ] Aggregate the step-3 results as **mean ± std over 3 seeds** (*median scaling* and *scale-and-shift*)
+- [ ] Collect the step-3 results (*median scaling* and *scale-and-shift*; 1 seed for now, mean ± std if seeds are added)
 - [ ] Compare results **within each model** (no cross-model comparison: the decoders differ by ~20×)
   - [ ] Place **LeJEPA classic** and **LeJEPA dense** between **Random** (lower bound) and **released weights / steps 1–2** (reference)
   - [ ] **Classic vs dense** per architecture and per domain (NYU vs KITTI)
+
+## 5. Later: zero-shot evaluation on unseen datasets
+After the main results (Claudio, 28/11: "maybe later"): evaluate on a dataset never seen in pre-training or
+fine-tuning. Candidates: SUN RGB-D, DIODE, Virtual KITTI 2.
+- [ ] Choose the datasets, the checkpoints to evaluate and the protocol
+- [ ] Download and prepare the test split(s) on the lab
+- [ ] Evaluate and add the results to `results/`

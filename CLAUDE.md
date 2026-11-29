@@ -26,6 +26,10 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - Step-3 loss (decided 28/11): the original loss where the model has one. `loss: photometric` for FlexDepth and
   BoRe-Depth, `loss: zipdepth` for ZipDepth (`ZipDepthLoss` on Depth Anything V2 Large pseudo-depth, as in its
   original distillation). `loss: silog` (ground truth) is only a reference. The trainer refuses `zipdepth` on other models.
+- LeJEPA pre-training (Claudio, 28/11): **one per model and variant on NYU raw + KITTI raw together**, balanced
+  (half NYU, half KITTI per batch; NYU frame resized as today, KITTI random 4:3 crop then the same resize):
+  6 pre-trainings. Fine-tuning separately on NYU and on KITTI:
+  18 decoder runs. **1 seed for now** for both. Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) later.
 - Pre-training and fine-tuning use the full NYU raw set, not only the 795 labeled frames.
 - NYU validation = ~5% of the non-test raw scenes (chosen by a hash of the scene id, so it never depends on which scenes are on disk; `data.datasets.check_list` rejects lists containing test or val scenes), excluded from LeJEPA pre-training (`frames`), train (`triplets`) and the 654 test scenes:
   `python -m data.download.nyu triplets` writes `nyu_raw_val_scenes.txt` and the train/val frame triplets.
@@ -54,8 +58,7 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - KITTI: layout on ALCOR verified (151 drives, 47,889 frames, annotated GT on the same drives); `--make_splits` run on
   28/11: 109 train / 14 val / 28 Eigen test drives, 27,154 train triplets, 652 test pairs; no test or val drive in any
   path of the train lists.
-- NYU: 24,863 train triplets. `<data root>/splits/` also holds `.bak` copies from 26/11 with 6 more lines, probably the lists
-  from before the `ppm_ok` fix (c68b153, truncated raw frames skipped): to confirm, then remove.
+- NYU: 24,863 train triplets (the `.bak` lists from before the `ppm_ok` fix were removed on 29/11).
 
 ## Lab right now (29/11)
 - No job running. The 28-29/11 booking of GPU 2 (Andrea) was for the pseudo-depth jobs, now finished: released.
@@ -65,10 +68,12 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   `runs/` and `cache/`, and results reach `results/` through a PR.
 
 ## Next steps
-1. LeJEPA pre-training: asked Claudio (28/11) whether it is one per dataset (12) or one per model on NYU + KITTI
-   raw together (6). Before the first GPU run, a short CPU check (`main.py check`, a few pretrain steps); the first
-   real run (checkpoints + resume) doubles as the timing measurement for the GPU-credit plan (no separate pilot).
-2. Confirm and remove the NYU `.bak` lists.
+1. Joint balanced pre-training data (`docs/experimental_plan.md` 3.1): `task: pretrain` reads one list and one
+   dataset today. Add two lists (NYU raw frames, KITTI raw train frames, each checked by `check_list`), half-half
+   batches, NYU resized as today and KITTI random 4:3 crop (375 x 500) then the same resize, with CPU tests.
+2. A few pre-training steps on CPU for each encoder and variant (no booking); then the first real pre-training on
+   the lab, which also gives the time per epoch for the GPU-credit plan (6 pre-trainings + 18 decoder runs).
+3. Random arm: decide the BatchNorm re-estimation frames (proposed: the same balanced NYU + KITTI frames).
 
 ## Open items
 - Step-3 loss: `photometric` (FlexDepth, BoRe) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
