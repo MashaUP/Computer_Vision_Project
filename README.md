@@ -14,7 +14,8 @@ For every model: (1) the public weights are evaluated on the NYU and KITTI test 
 **classic** (official recipe) and **dense** (METER recipe), on unlabelled NYU raw and KITTI raw frames
 together, with balanced batches and the test scenes excluded; (3) the encoder is **frozen** and only the
 decoder is trained, separately on NYU and on KITTI, with the same procedure for three initialisations
-(random, LeJEPA classic, LeJEPA dense), 1 seed for now. Zero-shot evaluation on unseen datasets comes later.
+(random, LeJEPA classic, LeJEPA dense), 1 seed for now; an ablation repeats it with the encoder unfrozen
+(same learning rate as the decoder). Zero-shot evaluation on unseen datasets comes later.
 Only the architectures are kept: method-specific heuristics are dropped. Details: [`docs/protocol.md`](docs/protocol.md).
 
 ## Repository layout
@@ -60,7 +61,7 @@ Detailed checklist: [`docs/experimental_plan.md`](docs/experimental_plan.md).
 | KITTI preparation (`data/download/download_kitti.py --make_splits`) | done on the lab (28/11): 27,154 train triplets, 652 Eigen test pairs, leak-checked |
 | Depth Anything V2 pseudo-depth for ZipDepth (`scripts/make_pseudo_depth.py`) | done: NYU (28/11, 24,863 frames, 3.2 h on a 1080 Ti), KITTI (29/11, 27,154 frames, 13.1 h) |
 | Joint balanced NYU + KITTI data for LeJEPA pre-training (`dataset: joint`) | done (29/11), CPU-tested |
-| LeJEPA pre-trainings (6, NYU + KITTI together) and decoder trainings (18), 1 seed | after the joint data |
+| LeJEPA pre-trainings (6, NYU + KITTI together), decoder trainings (18 frozen + 18 unfrozen ablation), 1 seed | after the joint data |
 | Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) | later |
 | NYU raw depth alignment | next |
 

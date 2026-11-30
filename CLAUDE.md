@@ -30,7 +30,8 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - LeJEPA pre-training (Claudio, 28/11): **one per model and variant on NYU raw + KITTI raw together**, balanced
   (half NYU, half KITTI per batch; NYU frame resized as today, KITTI random 4:3 crop then the same resize):
   6 pre-trainings. Fine-tuning separately on NYU and on KITTI:
-  18 decoder runs. **1 seed for now** for both. Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) later.
+  18 decoder runs with a frozen encoder, plus an ablation (30/11) with the encoder unfrozen at the decoder's
+  learning rate (`freeze_encoder: false`): 18 more. **1 seed for now** for all. Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) later.
 - Pre-training and fine-tuning use the full NYU raw set, not only the 795 labeled frames.
 - NYU validation = ~5% of the non-test raw scenes (chosen by a hash of the scene id, so it never depends on which scenes are on disk; `data.datasets.check_list` rejects lists containing test or val scenes), excluded from LeJEPA pre-training (`frames`), train (`triplets`) and the 654 test scenes:
   `python -m data.download.nyu triplets` writes `nyu_raw_val_scenes.txt` and the train/val frame triplets.
@@ -73,7 +74,7 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
    pass and 2 steps run for every encoder and variant on synthetic frames. Next: a few steps on CPU on the lab with
    the real lists (no booking), e.g. `--set max_steps_per_epoch=2 epochs=1 batch_size=4 device=cpu`.
 2. First real pre-training on the lab (GPU booked): batch size that fits in fp32, time per epoch, then the
-   GPU-credit plan for the 6 pre-trainings + 18 decoder runs.
+   GPU-credit plan for the 6 pre-trainings + 36 fine-tunings (18 frozen + 18 unfrozen).
 3. Random arm BatchNorm frames: **decided** (29/11): the joint pre-training frames (`bn_lists`, `bn_image_size`
    in the fine-tuning config), on both NYU and KITTI fine-tuning.
 

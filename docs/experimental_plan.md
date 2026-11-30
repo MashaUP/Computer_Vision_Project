@@ -87,6 +87,16 @@ together with the decoder. Loss as decided in section 0.
 
 3 models x 3 initialisations x 2 datasets, 1 seed: **18 decoder trainings in total**.
 
+### 3.3 Ablation: unfrozen encoder (1 seed per arm)
+The 18 runs of 3.2 again with `freeze_encoder: false`: encoder trained together with the decoder, same learning
+rate (one parameter group), BatchNorm in train mode; everything else unchanged.
+
+- [ ] **FlexDepth-Nano** (NYU and KITTI): Random, LeJEPA classic, LeJEPA dense
+- [ ] **ZipDepth-Base** (NYU and KITTI): Random, LeJEPA classic, LeJEPA dense
+- [ ] **BoRe-Depth** (NYU and KITTI): Random, LeJEPA classic, LeJEPA dense
+
+**18 more trainings** (36 fine-tunings in total).
+
 ## 4. Final evaluation and comparative analysis
 - [ ] Evaluate every step-3 checkpoint on NYU (654) and KITTI (652) with the unified protocol
 - [ ] Collect the step-3 results (*median scaling* and *scale-and-shift*; 1 seed for now, mean ± std if seeds are added)

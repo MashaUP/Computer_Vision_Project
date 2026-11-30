@@ -41,9 +41,15 @@ so LeJEPA gains are compared **within** each model, not across models.
      Ground-truth `silog` is implemented as a reference only.
    - ZipDepth's output is affine-invariant inverse depth: its validation uses scale-and-shift, and its
      test numbers are read after scale-and-shift (median scaling is reported but not meaningful).
+   - **Ablation (30/11): unfrozen encoder.** The same 18 runs again with `freeze_encoder: false`: the encoder is
+     trained together with the decoder, in one parameter group with the **same learning rate** as the decoder,
+     BatchNorm in train mode; everything else (loss, data, schedule, epochs, seed, random-arm BatchNorm
+     re-estimation before training) as in the frozen runs. It shows whether the LeJEPA gain survives when the
+     encoder can adapt.
 
-Totals (1 seed): **6 pre-trainings** (3 models x 2 variants, each on NYU + KITTI) and **18 decoder trainings**
-(3 models x 3 initialisations x 2 datasets), i.e. 24 training runs, each decoder evaluated on the test set of its
+Totals (1 seed): **6 pre-trainings** (3 models x 2 variants, each on NYU + KITTI), **18 decoder trainings**
+with a frozen encoder (3 models x 3 initialisations x 2 datasets) and **18 with the encoder unfrozen** (ablation),
+i.e. 42 training runs, each decoder evaluated on the test set of its
 dataset; plus FlexDepth on NYU and the public-weight evaluation (done). More seeds only if the results and the GPU
 budget call for them (Claudio, 28/11: "for now 1").
 
@@ -83,6 +89,7 @@ lists were also checked on every path of every line.
 - 1 seed for now (same seed for every arm); mean and standard deviation if more seeds are added. Same training
   budget for every arm.
 - Frozen encoder always in eval mode (`DepthBaseline.freeze_encoder()`), so BatchNorm statistics never change.
+  Unfrozen ablation: encoder in train mode, same optimiser, learning rate and schedule as the decoder.
 - Random arm: BatchNorm statistics re-estimated before freezing on the same balanced NYU + KITTI frames used by
   LeJEPA (decided 29/11: `bn_lists` = the pre-training `train_lists`, `bn_image_size` = its `image_size`, same 4:3
   KITTI crop), for both the NYU and the KITTI fine-tuning, so the three arms differ only in the weights.

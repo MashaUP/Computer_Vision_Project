@@ -4,7 +4,7 @@
   ``configs/lejepa/``). Trains encoder + projector; writes ``encoder.pt``.
 * ``task: finetune``: step 3. The encoder is initialised (``random``, ``lejepa`` from a pre-training
   run, or ``public``), **frozen in eval mode**, and only the decoder is trained with the same
-  procedure for every arm. For ``random`` the BatchNorm statistics are first re-estimated on
+  procedure for every arm (``freeze_encoder: false``, ablation: the encoder is trained too, same lr). For ``random`` the BatchNorm statistics are first re-estimated on
   the unlabelled frames of ``bn_list`` (without it, on the RGB column of ``train_list``).
   Step-3 loss (decided 28/11): the original loss of each model, i.e. ``photometric`` for FlexDepth
   and BoRe-Depth (self-supervised, frame triplets) and ``zipdepth`` for ZipDepth (``ZipDepthLoss``
@@ -78,6 +78,7 @@ class RunConfig:
     bn_list: str | None = None             # random init: list of unlabelled frames for BatchNorm (default: train_list)
     bn_lists: dict[str, str] | None = None  # random init (protocol): the joint pre-training frames {nyu: ..., kitti: ...}
     bn_image_size: list[int] | None = None  # with bn_lists: the pre-training image_size (default: image_size)
+    freeze_encoder: bool = True            # ablation (30/11): false trains the encoder too, same lr as the decoder
     # optimisation (pretrain: recipe values unless set here)
     epochs: int | None = None
     batch_size: int = 32
@@ -320,8 +321,9 @@ class Trainer:
         self.val_alignment = "scale_shift" if cfg.loss == "zipdepth" else "median"
         if not (self.dir / "last.ckpt").exists():   # initialisation only for a fresh run
             self._init_encoder()
-        self.model.freeze_encoder()
-        self.model.train()                           # decoder trains, encoder stays in eval
+        if cfg.freeze_encoder:
+            self.model.freeze_encoder()
+        self.model.train()                           # frozen encoder stays in eval; unfrozen one updates its BatchNorm
         if cfg.loss == "photometric":
             self.criterion = PhotometricLoss(
                 smooth_weight=cfg.smooth_weight, pose_pretrained=cfg.pose_pretrained
@@ -334,6 +336,9 @@ class Trainer:
         else:
             self.criterion = None
             self.params = [p for p in self.model.decoder_parameters() if p.requires_grad]
+        if not cfg.freeze_encoder:                   # one parameter group: encoder and decoder share the lr
+            known = {id(p) for p in self.params}
+            self.params += [p for p in self.model.encoder.parameters() if id(p) not in known]
         self.lr, self.wd = self._hp("lr", 1e-4), self._hp("weight_decay", 1e-2)
         self.epochs, self.warmup = self._hp("epochs", 25), self._hp("warmup_epochs", 1)
         self.eta_min_ratio = self._hp("eta_min_ratio", 1e-2)

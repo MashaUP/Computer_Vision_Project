@@ -283,3 +283,19 @@ def test_random_arm_bn_on_the_joint_frames(joint_roots, capsys):
     assert "re-estimated on 2 batches" in capsys.readouterr().out
     with pytest.raises(ValueError, match="not both"):
         Trainer(RunConfig(**{**cfg.__dict__, "name": "ft_both", "bn_list": "frames.txt"}))
+
+
+@pytest.mark.parametrize("freeze", [True, False])
+def test_finetune_frozen_or_unfrozen_encoder(roots, freeze):
+    cfg = RunConfig(task="finetune", name=f"ft_freeze_{freeze}", model="meter", variant="xxs", dataset="nyu",
+                    train_list="pairs.txt", bn_list="frames.txt", init="random", bn_recal_batches=1, epochs=1,
+                    warmup_epochs=1, image_size=[128, 192], batch_size=2, num_workers=0, max_steps_per_epoch=2,
+                    device="cpu", freeze_encoder=freeze)
+    tr = Trainer(cfg)
+    before = {k: v.clone() for k, v in tr.model.encoder.state_dict().items()}
+    n_enc = sum(1 for p in tr.model.encoder.parameters())
+    assert len(tr.opt.param_groups) == 1                                     # same lr for encoder and decoder
+    assert (len(tr.params) > n_enc) != freeze and tr.model.encoder.training != freeze
+    tr.fit()
+    changed = any(not torch.equal(before[k], v) for k, v in tr.model.encoder.state_dict().items())
+    assert changed != freeze                                                 # weights and BatchNorm stats
