@@ -15,10 +15,25 @@ Full lab rules: <https://alcor.dpdns.org/guides/>. What matters for this reposit
 ```
 /mnt/hdd2/<user>/
 ├── Computer_Vision_Project/   this repository       -> /work/project in the container
-├── data/                      datasets              -> /work/data
+├── data -> /mnt/ssd2/<user>/data   datasets (SSD since 1/12) -> /work/data
+├── data_hdd/                  full original data (HDD): archives, all raw files; backup
 ├── runs/                      checkpoints and logs  -> /work/runs
 └── cache/                     pip, torch hub, matplotlib -> /work/cache
 ```
+
+**Data on the SSD (1/12, `/mnt/ssd2`, freed for us by Claudio).** The full data folder is 1.5 TB, so only what the
+runs read was copied, with the same relative paths: every file named in `splits/*.txt` (62,045 files, 48 GB),
+the KITTI `calib_*.txt`, and the folders `splits/`, `nyu/labeled/`, `nyu/rect/`, `kitti/depth/`, `pseudo_depth/`
+(42 GB); 88 GB in total, checked (no listed file missing). `data` is a symlink to it, so `run.sh` and the lists are
+unchanged. Not on the SSD: `nyu/downloads/` (archives) and the raw NYU / KITTI files no list uses (other cameras,
+LiDAR, raw depth). **A new list that names files outside the copy** (e.g. after re-running `nyu.py triplets`
+or a different stride) needs them copied first:
+```bash
+cd /mnt/hdd2/$USER/data_hdd
+tr ' \t' '\n\n' < splits/<new list>.txt | grep -E '^(nyu|kitti)/' | sort -u > /tmp/new_files.txt
+rsync -a --files-from=/tmp/new_files.txt ./ /mnt/ssd2/$USER/data/
+```
+Back to the HDD: `rm /mnt/hdd2/$USER/data && mv /mnt/hdd2/$USER/data_hdd /mnt/hdd2/$USER/data`.
 
 ## First time
 ```bash

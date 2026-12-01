@@ -62,8 +62,12 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   path of the train lists.
 - NYU: 24,863 train triplets (the `.bak` lists from before the `ppm_ok` fix were removed on 29/11).
 
-## Lab right now (29/11)
-- No job running. The 28-29/11 booking of GPU 2 (Andrea) was for the pseudo-depth jobs, now finished: released.
+## Lab right now (1/12)
+- **Data on the SSD**: `/mnt/hdd2/masciarelli/data` is a symlink to `/mnt/ssd2/masciarelli/data` (88 GB: every file
+  named in the split lists + labeled, rect, KITTI depth, pseudo-depth); the full original is in `data_hdd/`
+  (`docs/alcor.md`). A new list naming other files needs them copied to the SSD first.
+- Running on 1/12 (Luca): `pretrain_flexdepth_joint_dense` and `pretrain_flexdepth_joint_classic`, started before
+  the switch, so they still read `data_hdd/`: keep it until they finish (a resume reads the SSD, same paths).
 - GPU 1 reports `ERR!` on fan / power and 100% utilisation with no process: avoid it (to report to the GPU admins).
 - GPU 0 (1080, 8 GB) is free. Test-set evaluations and list generation run on CPU (`run.sh cpu ...`), no booking.
 - On the lab the repository is only updated with `git pull` (no edits there); outputs go to
