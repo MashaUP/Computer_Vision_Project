@@ -8,7 +8,7 @@ __pycache__/
 venv/
 .ipynb_checkpoints/
 
-# Never in git: datasets, runs, checkpoints, caches (they live under /mnt/hdd2/<user>/ on the lab machine)
+# Never in git: datasets, runs, checkpoints, caches (they live under /mnt/hhd3/<user>/ on the lab machine)
 /data_local/
 /runs/
 /cache/

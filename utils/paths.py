@@ -1,7 +1,7 @@
 """Where data, runs and caches live, read from environment variables.
 
 Inside the lab container ``scripts/alcor/run.sh`` mounts
-``/mnt/hdd2/<user>/{data,runs,cache}`` as ``/work/{data,runs,cache}`` and sets the variables
+``/mnt/hhd3/<user>/{data,runs,cache}`` as ``/work/{data,runs,cache}`` and sets the variables
 below. Locally, export them (or rely on the defaults next to the repository).
 """
 from __future__ import annotations

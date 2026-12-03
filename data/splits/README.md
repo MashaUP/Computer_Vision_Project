@@ -1,7 +1,7 @@
 # Split lists
 
 The lists are **not** in this folder: the data scripts write them to the data root,
-`<LG_DATA_ROOT>/splits/` (`/mnt/hdd2/<user>/data/splits/` on the lab, `/work/data/splits/` in the container),
+`<LG_DATA_ROOT>/splits/` (`/mnt/hhd3/<user>/data/splits/` on the lab, `/work/data/splits/` in the container),
 and every `--list splits/...` / `--test-list splits/...` argument is resolved against the data root.
 
 | Lists | Written by | Size (28/11) |

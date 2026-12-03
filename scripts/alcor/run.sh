@@ -18,7 +18,7 @@ fi
 GPU="$1"; NAME="$2"; shift 2
 [[ $# -gt 0 ]] || set -- python3 main.py env
 
-BASE="${BASE:-/mnt/hdd2/${USER}}"
+BASE="${BASE:-/mnt/hhd3/${USER}}"
 IMAGE="${IMAGE:-docker.io/masciarelli/masciarelli_schiavella:latest}"
 CPUS="${CPUS:-6}"   # 24 threads shared by 3 GPUs
 mkdir -p "$BASE/data" "$BASE/runs/$NAME" "$BASE/cache"

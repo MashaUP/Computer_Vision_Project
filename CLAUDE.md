@@ -63,7 +63,7 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - NYU: 24,863 train triplets (the `.bak` lists from before the `ppm_ok` fix were removed on 29/11).
 
 ## Lab right now (1/12)
-- **Data on the SSD**: `/mnt/hdd2/masciarelli/data` is a symlink to `/mnt/ssd2/masciarelli/data` (88 GB: every file
+- **Data on the SSD**: `/mnt/hhd3/masciarelli/data` is a symlink to `/mnt/ssd2/masciarelli/data` (88 GB: every file
   named in the split lists + labeled, rect, KITTI depth, pseudo-depth); the full original is in `data_hdd/`
   (`docs/alcor.md`). A new list naming other files needs them copied to the SSD first.
 - Running on 1/12 (Luca): `pretrain_flexdepth_joint_dense` and `pretrain_flexdepth_joint_classic`, started before

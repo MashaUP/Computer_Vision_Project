@@ -2,7 +2,7 @@
 
 ## NYU Depth V2 (complete): `nyu.py`
 Run on the lab machine in a CPU container (no GPU booking needed); files go to
-`$LG_DATA_ROOT/nyu` (`/mnt/hdd2/<user>/data/nyu`).
+`$LG_DATA_ROOT/nyu` (`/mnt/hhd3/<user>/data/nyu`).
 
 ```bash
 scripts/alcor/run.sh cpu nyu_sizes    python3 -m data.download.nyu sizes            # check every URL first

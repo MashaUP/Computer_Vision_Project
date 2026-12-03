@@ -4,7 +4,7 @@ Full lab rules: <https://alcor.dpdns.org/guides/>. What matters for this reposit
 
 - **Machine:** Tower GTX `alcor-gtx`, 192.168.110.41 (VPN DIAG or Sapienza network, SSH only).
   GPU 0 is a GTX 1080 (8 GB), GPUs 1 and 2 are GTX 1080 Ti (11 GB). 24 threads, 15 GB of RAM.
-- **Files:** everything large under `/mnt/hdd2/<user>/`, never in the home (it gets deleted).
+- **Files:** everything large under `/mnt/hhd3/<user>/`, never in the home (it gets deleted).
 - **Software:** nothing installed on the host; everything runs in our Podman image.
 - **GPUs:** book them on the portal before using them (thesis students: 6 credits = 6 GPU-days).
   Unbooked jobs are killed. Release the GPUs you no longer use.
@@ -13,7 +13,7 @@ Full lab rules: <https://alcor.dpdns.org/guides/>. What matters for this reposit
 
 ## Folder layout on the lab machine
 ```
-/mnt/hdd2/<user>/
+/mnt/hhd3/<user>/
 ├── Computer_Vision_Project/   this repository       -> /work/project in the container
 ├── data -> /mnt/ssd2/<user>/data   datasets (SSD since 1/12) -> /work/data
 ├── data_hdd/                  full original data (HDD): archives, all raw files; backup
@@ -29,15 +29,15 @@ unchanged. Not on the SSD: `nyu/downloads/` (archives) and the raw NYU / KITTI f
 LiDAR, raw depth). **A new list that names files outside the copy** (e.g. after re-running `nyu.py triplets`
 or a different stride) needs them copied first:
 ```bash
-cd /mnt/hdd2/$USER/data_hdd
+cd /mnt/hhd3/$USER/data_hdd
 tr ' \t' '\n\n' < splits/<new list>.txt | grep -E '^(nyu|kitti)/' | sort -u > /tmp/new_files.txt
 rsync -a --files-from=/tmp/new_files.txt ./ /mnt/ssd2/$USER/data/
 ```
-Back to the HDD: `rm /mnt/hdd2/$USER/data && mv /mnt/hdd2/$USER/data_hdd /mnt/hdd2/$USER/data`.
+Back to the HDD: `rm /mnt/hhd3/$USER/data && mv /mnt/hhd3/$USER/data_hdd /mnt/hhd3/$USER/data`.
 
 ## First time
 ```bash
-cd /mnt/hdd2/$USER
+cd /mnt/hhd3/$USER
 git clone --recurse-submodules https://github.com/MashaUP/Computer_Vision_Project.git
 cd Computer_Vision_Project
 podman login docker.io -u <dockerhub-user>     # once
@@ -49,7 +49,7 @@ podman logs -f check
 ## Running a job
 ```bash
 scripts/alcor/run.sh <gpu> <job-name> python3 main.py <command> ...   # GPU must be booked for today
-podman logs -f <job-name>        # or: tail -f /mnt/hdd2/$USER/runs/<job-name>/stdout.log
+podman logs -f <job-name>        # or: tail -f /mnt/hhd3/$USER/runs/<job-name>/stdout.log
 ```
 `run.sh` refuses a GPU that already runs processes, passes exactly one GPU (`--device nvidia.com/gpu=N`,
 seen as `cuda:0` inside), uses `--ipc host` and `--cpus=6`, and mounts the four folders above.
@@ -66,7 +66,7 @@ scripts/alcor/run.sh 2 dav2_kitti python3 scripts/make_pseudo_depth.py --dataset
 ```
 The weights (1.34 GB) are downloaded on first use to `cache/dav2/depth_anything_v2_vitl.pth`. If Hugging Face
 is not reachable from the lab, download them elsewhere and copy them there with `scp`.
-`--list splits/...` is relative to the data root: the lists live in `/mnt/hdd2/<user>/data/splits/`.
+`--list splits/...` is relative to the data root: the lists live in `/mnt/hhd3/<user>/data/splits/`.
 
 Measured on the Tower GTX (28/11, GPU 2 = 1080 Ti, fp32; Hugging Face reachable):
 
@@ -82,7 +82,7 @@ KITTI is ~3.7× slower: the model resizes the shorter side to 518 px keeping the
 ```bash
 scripts/alcor/run.sh cpu kitti_splits python3 -m data.download.download_kitti --make_splits
 ```
-Writes the seven `kitti_*` lists to `/mnt/hdd2/<user>/data/splits/` (it overwrites existing ones). Run on 28/11: 109 train /
+Writes the seven `kitti_*` lists to `/mnt/hhd3/<user>/data/splits/` (it overwrites existing ones). Run on 28/11: 109 train /
 14 val / 28 Eigen test drives, 27,154 train triplets, 652 test pairs.
 
 ## Reference weights and CPU evaluation (step 2)

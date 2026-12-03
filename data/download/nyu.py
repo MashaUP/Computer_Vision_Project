@@ -6,7 +6,7 @@
     python -m data.download.nyu frames            # RGB frame list for LeJEPA, test + validation scenes excluded
     python -m data.download.nyu triplets          # validation scenes + frame triplets (FlexDepth self-supervised training)
 
-Everything goes under ``<data root>/nyu`` (``LG_DATA_ROOT``, ``/mnt/hdd2/<user>/data`` on the lab):
+Everything goes under ``<data root>/nyu`` (``LG_DATA_ROOT``, ``/mnt/hhd3/<user>/data`` on the lab):
 
     nyu/downloads/   nyu_depth_v2_labeled.mat, splits.mat, <part>.zip     (resumable, size-checked)
     nyu/raw/         <scene>/r-*.ppm (RGB), d-*.pgm (raw depth), a-*.dump, INDEX.txt
