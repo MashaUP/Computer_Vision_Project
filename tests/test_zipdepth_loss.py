@@ -1,4 +1,5 @@
 """Step 3 for ZipDepth: its own loss on Depth Anything V2 pseudo-depth (CPU, random teacher weights)."""
+import random
 import numpy as np
 import pytest
 import torch
@@ -106,7 +107,7 @@ def test_trainer_zipdepth_loss_trains_the_decoder_only(frames):
         task="finetune", name="zip_own", model="zipdepth", variant="base", dataset="nyu",
         train_list="triplets.txt", init="random", bn_recal_batches=1, loss="zipdepth",
         image_size=[64, 96], batch_size=2, num_workers=0, epochs=1, warmup_epochs=1,
-        max_steps_per_epoch=2, device="cpu", log_every=1,
+        max_steps_per_epoch=2, device="cpu", log_every=1, scheduler="onecycle", lr=1e-3,
     )
     try:
         tr = Trainer(cfg)
@@ -116,6 +117,7 @@ def test_trainer_zipdepth_loss_trains_the_decoder_only(frames):
     enc_before = {k: v.clone() for k, v in tr.model.encoder.state_dict().items()}
     dec_before = {k: v.clone() for k, v in tr.model.decoder.state_dict().items()}
     tr.fit()
+    assert tr.sched.last_epoch == 2                                     # stepped once per batch, not per epoch
 
     after = torch.load(runs / "zip_own/model.pt", weights_only=True)
     for k, v in enc_before.items():
@@ -139,3 +141,22 @@ def test_zipdepth_loss_is_refused_for_other_models(frames):
             Trainer(cfg)
     except BaselineNotAvailable as e:
         pytest.skip(str(e))
+
+
+def test_pseudo_depth_train_augmentation_keeps_rgb_and_target_aligned(tmp_path):
+    # gray frame = pseudo-depth: crop / resize / flip must move both alike; channel shuffle and grayscale are no-ops here
+    grad = np.add.outer(np.arange(60), 3 * np.arange(80)).astype(np.float64)
+    grad = grad / grad.max()
+    (tmp_path / "frames").mkdir()
+    Image.fromarray(np.repeat((grad * 255).round().astype(np.uint8)[..., None], 3, -1)).save(tmp_path / "frames/0_b.png")
+    p = pseudo_depth_path(tmp_path, "t", "frames/0_b.png")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray((grad * 65535).round().astype(np.uint16)).save(p)
+    (tmp_path / "list.txt").write_text("frames/0_a.png frames/0_b.png frames/0_c.png\n")
+    ds = PseudoDepthList(tmp_path / "list.txt", tmp_path, (32, 32), "nyu", teacher="t", train=True)
+    for seed in range(30):
+        random.seed(seed)
+        torch.manual_seed(seed)
+        rgb, target = ds[0]
+        assert rgb.shape == (3, 32, 32) and target.shape == (1, 32, 32)
+        assert (rgb[0] - target[0]).abs().max() < 0.02

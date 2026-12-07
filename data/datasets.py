@@ -286,15 +286,14 @@ class PseudoDepthList(Dataset):
     """Frames with their teacher pseudo-depth, for ZipDepth's own loss (``loss: zipdepth``).
 
     Reads the same list files as ``TripletList`` (the target frame of each triplet) or frame lists.
-    RGB and pseudo-depth are resized to ``size``; ``train`` enables the same augmentation as
-    ``TripletList``: horizontal flip (p = 0.5) and colour jitter on the input only (p = 0.5).
-    Returns ``(rgb, pseudo_depth)``.
+    RGB and pseudo-depth are resized to ``size``; ``train`` enables ZipDepth's own training augmentation
+    (``zipdepth/data/transforms.py``): random crop after a resize or plain resize (p = 0.5 each), horizontal flip
+    (p = 0.5), channel shuffle and grayscale (p = 0.05 each, input only). Returns ``(rgb, pseudo_depth)``.
     """
 
     def __init__(self, list_file, root, size, dataset: str, teacher: str = "dav2_vitl", train: bool = True):
         self.items = read_list(list_file)
         self.root, self.size, self.dataset, self.teacher, self.train = Path(root), tuple(size), dataset, teacher, train
-        self._jitter = ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1)
         missing = [t for t in (target_frame(it) for it in self.items)
                    if not pseudo_depth_path(self.root, teacher, t).exists()]
         if missing:
@@ -307,12 +306,27 @@ class PseudoDepthList(Dataset):
 
     def __getitem__(self, i):
         rel = target_frame(self.items[i])
-        rgb = resize(load_rgb(frame_path(self.root, rel, self.dataset)), self.size)
-        target = resize(load_pseudo_depth(pseudo_depth_path(self.root, self.teacher, rel)), self.size)
-        if self.train and random.random() < 0.5:
+        rgb = load_rgb(frame_path(self.root, rel, self.dataset))
+        target = load_pseudo_depth(pseudo_depth_path(self.root, self.teacher, rel))
+        if not self.train:
+            return resize(rgb, self.size), resize(target, self.size)
+        # ZipDepth get_train_transforms: OneOf(shorter side -> max(h, w) + random crop, plain resize), flip 0.5,
+        # ChannelShuffle 0.05, ToGray 0.05; no colour jitter
+        h, w = self.size
+        if random.random() < 0.5:
+            s = max(h, w) / min(rgb.shape[-2:])
+            big = (max(h, round(rgb.shape[-2] * s)), max(w, round(rgb.shape[-1] * s)))
+            rgb, target = resize(rgb, big), resize(target, big)
+            y, x = random.randint(0, big[0] - h), random.randint(0, big[1] - w)
+            rgb, target = rgb[:, y:y + h, x:x + w], target[:, y:y + h, x:x + w]
+        else:
+            rgb, target = resize(rgb, self.size), resize(target, self.size)
+        if random.random() < 0.5:
             rgb, target = rgb.flip(-1), target.flip(-1)
-        if self.train and random.random() < 0.5:
-            rgb = _color_jitter(self._jitter, rgb[None])[0]
+        if random.random() < 0.05:
+            rgb = rgb[torch.randperm(3)]
+        if random.random() < 0.05:
+            rgb = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]).expand(3, -1, -1).clone()
         return rgb, target
 
 

@@ -47,6 +47,10 @@ so LeJEPA gains are compared **within** each model, not across models.
      its own `ZipDepthLoss` (SSI after median/MAD normalisation + 4-scale gradient matching, weights 1 / 2)
      on Depth Anything V2 Large pseudo-depth, as in its original distillation (`loss: zipdepth`;
      targets from `scripts/make_pseudo_depth.py`, on the middle frames of the same triplet lists).
+     ZipDepth follows its original recipe where possible (`configs/runs/finetune_zipdepth_{nyu,kitti}.yaml`, 7/12):
+     AdamW lr 1e-3 wd 0.05, OneCycleLR per step (pct 0.05, div 25 / 1000), batch 96, gradient clipping 1.0, and its
+     augmentation (random crop or resize, flip, channel shuffle / grayscale at 0.05, no colour jitter). Not followed:
+     its 384x384 input (same size as the other models), its 5 epochs on 14.1 M images, bf16 (fp16 autocast on Volta+).
      Ground-truth `silog` is implemented as a reference only.
    - ZipDepth's output is affine-invariant inverse depth: its validation uses scale-and-shift, and its
      test numbers are read after scale-and-shift (median scaling is reported but not meaningful).

@@ -90,6 +90,7 @@ class RunConfig:
     grad_clip: float = 1.0                 # 0 = no clipping (FlexDepth original: 10)
     optimizer: str = "adamw"               # adamw | nadam (FlexDepth original; weight_decay then defaults to 0)
     scheduler: str = "cosine"              # cosine (linear warm-up + cosine) | step (StepLR, no warm-up: FlexDepth original)
+                                           # | onecycle (OneCycleLR stepped every batch, ZipDepth original: pct 0.05, div 25 / 1000)
     scheduler_step_size: int = 15          # scheduler: step
     scheduler_gamma: float = 0.1           # scheduler: step
     train_max_depth: float | None = None   # photometric, sigmoid-disparity decoder: depth range of the output (FlexDepth KITTI: 100);
@@ -287,8 +288,16 @@ class Trainer:
     def _scheduler(self, opt):
         if self.cfg.scheduler == "step":
             return torch.optim.lr_scheduler.StepLR(opt, self.cfg.scheduler_step_size, self.cfg.scheduler_gamma)
+        if self.cfg.scheduler == "onecycle":    # ZipDepth scripts/train.py: per-step OneCycleLR, max_lr = lr
+            if self.cfg.task != "finetune" or self.cfg.stage2_epochs:
+                raise ValueError("scheduler onecycle is for fine-tuning without stage 2")
+            bpe = math.ceil(len(self.train_set) / self.cfg.batch_size)     # same count as fit(): never fewer steps
+            if self.cfg.max_steps_per_epoch:
+                bpe = min(bpe, self.cfg.max_steps_per_epoch)
+            return torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=self.lr, total_steps=self.epochs1 * bpe, pct_start=0.05,
+                                                       anneal_strategy="cos", div_factor=25.0, final_div_factor=1000.0)
         if self.cfg.scheduler != "cosine":
-            raise ValueError(f"scheduler must be cosine or step, got {self.cfg.scheduler!r}")
+            raise ValueError(f"scheduler must be cosine, step or onecycle, got {self.cfg.scheduler!r}")
         return _schedule(opt, self.epochs1, self.warmup, self.eta_min_ratio, self.lr)
 
     def _hp(self, name, default):
@@ -592,6 +601,8 @@ class Trainer:
                     torch.nn.utils.clip_grad_norm_(self.params, cfg.grad_clip)
                 self.scaler.step(self.opt)
                 self.scaler.update()
+                if cfg.scheduler == "onecycle":
+                    self.sched.step()
                 self.step += 1
                 self.batch_in_epoch += 1
                 self.n += 1
@@ -610,7 +621,8 @@ class Trainer:
                 val = (self.evaluate(self.val_set, (self.val_alignment,))[self.val_alignment] if run_val
                        else dict.fromkeys(METRICS, ""))
                 row.update({f"val_{k}": v for k, v in val.items()})
-            self.sched.step()
+            if cfg.scheduler != "onecycle":
+                self.sched.step()
             self.epoch, self.batch_in_epoch = self.epoch + 1, 0
             self.sums, self.n = {}, 0
             append_csv_row(row, self.dir / "metrics.csv")

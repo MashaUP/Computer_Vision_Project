@@ -1,0 +1,32 @@
+# ZipDepth-Base, KITTI, its own loss (SSI median/MAD + 4-scale gradient matching) on Depth Anything V2 Large
+# pseudo-depth: the ORIGINAL ZipDepth recipe (sota/zipdepth/configs/default.json, scripts/train.py,
+# zipdepth/data/transforms.py) where it can be followed: AdamW lr 1e-3 wd 0.05, OneCycleLR per step (pct 0.05,
+# div 25 / 1000), batch 96, grad clip 1.0, random crop or resize + flip + channel shuffle / grayscale, no colour jitter.
+# Not followed: 5 epochs on 14.1 M images (we fine-tune on our frames), 384x384 (same input size as the other models),
+# bf16 (never used: fp16 autocast on Volta and newer, fp32 on Pascal), the encoder trained (protocol: frozen,
+# only cross_scale.low_to_high trains with the decoder; freeze_encoder: false = the unfrozen ablation).
+# Pseudo-depth first: python scripts/make_pseudo_depth.py --dataset kitti --list splits/kitti_raw_triplets_train.txt
+# Set init / encoder_ckpt / name per arm:  --set init=random bn_lists=... | init=lejepa encoder_ckpt=...
+task: finetune
+name: finetune_zipdepth_kitti_dense_zip_seed0
+model: zipdepth
+variant: base
+dataset: kitti
+init: lejepa                # random | lejepa | public
+encoder_ckpt: /work/runs/pretrain_zipdepth_joint_dense/encoder.pt
+loss: zipdepth
+pseudo_teacher: dav2_vitl   # <data root>/pseudo_depth/dav2_vitl/
+train_list: splits/kitti_raw_triplets_train.txt   # middle frame of each triplet, same frames as the photometric runs
+val_list: splits/kitti_labeled_val.txt   # validated after scale-and-shift (affine-invariant output)
+image_size: [192, 640]
+optimizer: adamw
+lr: 1.0e-3
+weight_decay: 0.05
+scheduler: onecycle
+grad_clip: 1.0
+batch_size: 96              # original; lower it (and scale lr) if it does not fit the GPU
+epochs: 25
+seed: 0
+# Random arm (protocol): init: random, no encoder_ckpt, BatchNorm re-estimated on the joint pre-training frames
+# bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
+# bn_image_size: [288, 384]   # image_size of the joint pre-training
