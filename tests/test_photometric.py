@@ -66,6 +66,25 @@ def test_photometric_loss_static_and_gradients():
     assert any(p.grad is not None for p in crit.pose_net.parameters())
 
 
+def test_photometric_loss_multi_scale():
+    torch.manual_seed(0)
+    crit = PhotometricLoss(smooth_weight=1e-3, pose_pretrained=False).eval()
+    h, w = 32, 48
+    K = torch.tensor([[[w * 0.8, 0.0, w * 0.5, 0.0], [0.0, h * 0.8, h * 0.5, 0.0],
+                       [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]]).repeat(2, 1, 1)
+    inv_K = torch.linalg.inv(K)
+    frames = [torch.rand(2, 3, h, w) for _ in range(3)]
+    args = (frames[0], frames[1], frames[2], frames[0], frames[1], frames[2], K, inv_K)
+    depth = torch.rand(2, 1, h, w) * 5.0 + 0.5
+    single = crit(depth, *args)
+    assert torch.allclose(crit([depth], *args)["loss"], single["loss"])   # one scale = the old loss
+    coarse = [(torch.rand(2, 1, h >> s, w >> s) * 5.0 + 0.5).requires_grad_(True) for s in range(1, 4)]
+    out = crit([depth, *coarse], *args)
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    assert all(d.grad is not None and d.grad.abs().sum() > 0 for d in coarse)
+
+
 @pytest.fixture
 def synthetic_triplets(tmp_path, monkeypatch):
     data, runs = tmp_path / "data", tmp_path / "runs"
@@ -99,9 +118,13 @@ def test_trainer_photometric_flexdepth_and_resume(synthetic_triplets):
     tr.epochs = 1
     tr.fit()
 
+    feats = tr.model.encode(torch.rand(1, 3, 96, 128))
+    assert [tuple(o.shape[-2:]) for o in tr.model.decode_scales(feats, (96, 128))] == [(96, 128), (48, 64), (24, 32), (12, 16)]
+
     tr2 = Trainer(cfg)
     assert tr2.epoch == 1 and tr2.step == 2
     tr2.fit()
+    assert sorted(p.name for p in (runs / "photo_flex").glob("model_epoch*.pt")) == ["model_epoch001.pt", "model_epoch002.pt"]
 
     after = torch.load(runs / "photo_flex/model.pt", weights_only=True)
     for k, v in enc_before.items():

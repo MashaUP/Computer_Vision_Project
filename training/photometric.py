@@ -94,8 +94,12 @@ def photometric_error(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     return 0.85 * dssim + 0.15 * l1
 
 
-def smoothness_loss(disp: torch.Tensor, img: torch.Tensor) -> torch.Tensor:
-    """Edge-aware L1 smoothness on mean-normalized disparity."""
+def smoothness_loss(disp: torch.Tensor, img: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    """Edge-aware L1 smoothness on mean-normalized disparity.
+
+    ``mask`` (FlexDepth stage 2, ``(B, 1, H, W)`` in {0, 1}, 1 = static): the vertical gradient weighs 100 where the
+    mask is 0 (dynamic region), exactly as ``get_smooth_loss`` of the original; the horizontal one is unchanged.
+    """
     disp = disp.float()
     img = img.float()
     norm_disp = disp / (disp.mean(dim=(2, 3), keepdim=True) + 1e-7)
@@ -104,8 +108,19 @@ def smoothness_loss(disp: torch.Tensor, img: torch.Tensor) -> torch.Tensor:
     grad_img_x = torch.mean(torch.abs(img[:, :, :, :-1] - img[:, :, :, 1:]), 1, keepdim=True)
     grad_img_y = torch.mean(torch.abs(img[:, :, :-1, :] - img[:, :, 1:, :]), 1, keepdim=True)
     grad_disp_x = grad_disp_x * torch.exp(-grad_img_x)
-    grad_disp_y = grad_disp_y * torch.exp(-grad_img_y)
-    return grad_disp_x.mean() + grad_disp_y.mean()
+    weight_y = torch.exp(-grad_img_y)
+    if mask is not None:
+        m = ((mask[:, :, :-1, :] + mask[:, :, 1:, :]) / 2).abs().mean(1, keepdim=True)
+        weight_y = (100 * (1 - m) + m) * weight_y
+    return grad_disp_x.mean() + (grad_disp_y * weight_y).mean()
+
+
+def dynamic_masks(first: list[torch.Tensor], final: list[torch.Tensor], mu, beta: float = 0.7) -> list[torch.Tensor]:
+    """FlexDepth stage 2: per scale, 1 where the two teachers' disparities agree, ``|d0^b - d1^b| < mu``.
+
+    The comparison is not differentiable: nothing flows into ``mu`` (nor into the teachers), as in the original.
+    """
+    return [((a.pow(beta) - b.pow(beta)).abs() < mu).float() for a, b in zip(first, final)]
 
 
 class PoseNet(nn.Module):
@@ -150,7 +165,7 @@ class PhotometricLoss(nn.Module):
 
     def forward(
         self,
-        depth: torch.Tensor,
+        depth: torch.Tensor | list[torch.Tensor],
         prev_aug: torch.Tensor,
         target_aug: torch.Tensor,
         next_aug: torch.Tensor,
@@ -159,20 +174,18 @@ class PhotometricLoss(nn.Module):
         nxt: torch.Tensor,
         K: torch.Tensor,
         inv_K: torch.Tensor,
+        var: list[torch.Tensor] | None = None,
+        masks: list[torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
-        aa_prev, t_prev = self.pose_net(prev_aug, target_aug)
-        aa_next, t_next = self.pose_net(target_aug, next_aug)
+        """``var`` / ``masks`` (FlexDepth stage 2, one tensor per scale): uncertainty maps ``(B, 1, h, w)`` in (0, 1)
+        (loss ``log(v + 1) + e^2 / (2 v^2)``) and dynamic masks (:func:`dynamic_masks`) that zero the error of moving
+        pixels and re-weight the smoothness. With a frozen pose net (stage 2) the poses are computed without gradient."""
+        with torch.set_grad_enabled(torch.is_grad_enabled() and any(p.requires_grad for p in self.pose_net.parameters())):
+            aa_prev, t_prev = self.pose_net(prev_aug, target_aug)
+            aa_next, t_next = self.pose_net(target_aug, next_aug)
         T_prev = transformation_from_parameters(aa_prev, t_prev, invert=True)
         T_next = transformation_from_parameters(aa_next, t_next, invert=False)
 
-        depth_f = depth.float()
-        warped_prev = warp_image(prev, depth_f, T_prev, K, inv_K)
-        warped_next = warp_image(nxt, depth_f, T_next, K, inv_K)
-
-        reproj = torch.cat([
-            photometric_error(warped_prev, target),
-            photometric_error(warped_next, target),
-        ], dim=1)
         identity = torch.cat([
             photometric_error(prev, target),
             photometric_error(nxt, target),
@@ -180,7 +193,32 @@ class PhotometricLoss(nn.Module):
         if self.training:
             identity = identity + torch.randn_like(identity) * 1e-5
 
-        reproj_loss = torch.cat([identity, reproj], dim=1).min(dim=1).values.mean()
-        smooth = smoothness_loss(1.0 / depth_f.clamp(min=1e-3), target)
-        loss = reproj_loss + self.smooth_weight * smooth
-        return {"loss": loss, "reproj": reproj_loss, "smooth": smooth}
+        # Monodepth2: every decoder scale is upsampled (as disparity) to the input size for the
+        # reprojection; smoothness at the scale's own size, weighted 1 / 2^s; mean over the scales
+        depths = depth if isinstance(depth, (list, tuple)) else [depth]
+        hw = target.shape[-2:]
+        reproj_sum = smooth_sum = loss = 0.0
+        for s, d in enumerate(depths):
+            disp = 1.0 / d.float().clamp(min=1e-3)
+            disp_up = disp if disp.shape[-2:] == hw else F.interpolate(disp, size=hw, mode="bilinear", align_corners=False)
+            depth_f = 1.0 / disp_up
+            reproj = torch.cat([
+                photometric_error(warp_image(prev, depth_f, T_prev, K, inv_K), target),
+                photometric_error(warp_image(nxt, depth_f, T_next, K, inv_K), target),
+            ], dim=1)
+            err = torch.cat([identity, reproj], dim=1).min(dim=1, keepdim=True).values
+            if var is not None:
+                v = F.interpolate(var[s].float(), size=hw, mode="bilinear", align_corners=False)
+                err = torch.log(v + 1) + err ** 2 / (2 * v ** 2)
+            if masks is not None:
+                err = err * F.interpolate(masks[s].float(), size=hw, mode="bilinear", align_corners=False)
+            reproj_s = err.mean()
+            img_s = target if disp.shape[-2:] == hw else F.interpolate(target, size=disp.shape[-2:], mode="area")
+            mask_s = None if masks is None else (
+                masks[s] if masks[s].shape[-2:] == disp.shape[-2:]
+                else F.interpolate(masks[s].float(), size=disp.shape[-2:], mode="bilinear", align_corners=False))
+            smooth_s = smoothness_loss(disp, img_s, mask_s)
+            loss = loss + reproj_s + self.smooth_weight * smooth_s / 2 ** s
+            reproj_sum, smooth_sum = reproj_sum + reproj_s, smooth_sum + smooth_s
+        n = len(depths)
+        return {"loss": loss / n, "reproj": reproj_sum / n, "smooth": smooth_sum / n}

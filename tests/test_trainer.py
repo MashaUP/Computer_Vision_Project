@@ -146,7 +146,7 @@ def test_depth_conversion_uses_the_default_min_depth():
     except BaselineNotAvailable as e:
         pytest.skip(str(e))
     tr = Trainer.__new__(Trainer)
-    tr.model, tr.cap = model, 10.0
+    tr.model, tr.cap, tr.range_max = model, 10.0, 10.0
     depth = tr._depth(torch.full((1, 1, 4, 4), 0.5), (4, 4))
     assert depth.min() >= 0.1 and depth.max() <= 10.0
 

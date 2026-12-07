@@ -1,0 +1,37 @@
+# FlexDepth-Nano, NYU, photometric loss: the ORIGINAL FlexDepth recipe (sota/flexdepth/docs/train.md; scripts/train_flexdepth_nyu.py applies it to NYU)
+#   --num_epochs 30 --step_2_epoch 20 --start_opt_epoch 29 --use_var_net --dy_mu --scales 4 --optim NAdam
+#   --learning_rate 1e-4 --batch_size 12 --height 288 --width 384, depth range 0.1 / 10 m,
+# except what the protocol fixes: the depth encoder is our init (frozen; freeze_encoder: false = the unfrozen ablation).
+# Stage 1 = epochs 0-29 (decoder + pose net, StepLR(15, 0.1)); stage 2 = 20 more epochs (fresh decoder, frozen stage-1
+# teachers, dynamic mask, uncertainty net, MuPredictor, ExponentialLR 0.8). model_epoch<NNN>.pt of the run feed the teachers.
+# Set init / encoder_ckpt / name per arm:  --set init=random bn_lists=... | init=lejepa encoder_ckpt=...
+task: finetune
+name: finetune_flexdepth_nyu_dense_photo_seed0
+model: flexdepth
+variant: n
+dataset: nyu
+init: lejepa                # random | lejepa | public
+encoder_ckpt: /work/runs/pretrain_flexdepth_joint_dense/encoder.pt
+loss: photometric
+smooth_weight: 1.0e-3       # original --disparity_smoothness
+pose_pretrained: true       # ImageNet ResNet-18 for the pose net and the uncertainty net
+train_list: splits/nyu_raw_triplets_train.txt
+image_size: [288, 384]
+optimizer: nadam            # original: no weight decay, default betas
+lr: 1.0e-4
+scheduler: step             # StepLR(15, 0.1) in stage 1, no warm-up
+scheduler_step_size: 15
+scheduler_gamma: 0.1
+grad_clip: 10.0
+batch_size: 12
+epochs: 30                  # stage 1 (original --num_epochs)
+stage2_epochs: 20           # original --step_2_epoch
+stage2_start_opt_epoch: 29  # original --start_opt_epoch
+stage2_teacher0_epoch: 2    # the moving teacher starts as the model after stage-1 epoch 2 (original weights_2)
+stage2_gamma: 0.8           # stage-2 ExponentialLR
+var_net: true               # original --use_var_net
+dy_mu: true                 # original --dy_mu
+seed: 0
+# Random arm (protocol): init: random, no encoder_ckpt, BatchNorm re-estimated on the joint pre-training frames
+# bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
+# bn_image_size: [288, 384]   # image_size of the joint pre-training

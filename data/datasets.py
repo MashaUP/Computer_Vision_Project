@@ -353,8 +353,8 @@ class TripletList(Dataset):
             K[0, 2] = w - K[0, 2]
 
         if self.train and random.random() < 0.5:
-            stacked = _color_jitter(self._jitter, torch.stack([prev, target, nxt], dim=0))
-            prev_aug, target_aug, next_aug = stacked[0], stacked[1], stacked[2]
+            # one jitter draw per frame, as FlexDepth / Monodepth2 do in practice (ColorJitter resamples on each call)
+            prev_aug, target_aug, next_aug = (_color_jitter(self._jitter, f[None])[0] for f in (prev, target, nxt))
         else:
             prev_aug, target_aug, next_aug = prev, target, nxt
 

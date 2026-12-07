@@ -18,7 +18,8 @@ machines restart every three months). The sample order is the same as without th
 random augmentation after a mid-epoch resume is not. A resume with a different configuration (other
 than ``device``, ``num_workers``, ``log_every``, ``ckpt_minutes``) is refused.
 
-Run directory: ``<runs root>/<name>/`` with ``config.yaml``, ``metrics.csv``, ``last.ckpt``.
+Run directory: ``<runs root>/<name>/`` with ``config.yaml``, ``metrics.csv``, ``last.ckpt``, and for fine-tuning
+``model_epoch<NNN>.pt`` after every epoch (1-based) besides the final ``model.pt``.
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ from models.public_weights import load_public_weights
 from sota.loader import load_zipdepth_loss
 from training.lejepa import LeJEPALoss, lejepa_step, load_recipe
 from training.losses import silog_loss
-from training.photometric import PhotometricLoss
+from training.photometric import PhotometricLoss, dynamic_masks
 from utils import paths
 from utils.device import autocast, pick_device, precision_for
 from utils.io import append_csv_row, save_json
@@ -86,11 +87,25 @@ class RunConfig:
     weight_decay: float | None = None
     warmup_epochs: int | None = None
     eta_min_ratio: float | None = None
-    grad_clip: float = 1.0
+    grad_clip: float = 1.0                 # 0 = no clipping (FlexDepth original: 10)
+    optimizer: str = "adamw"               # adamw | nadam (FlexDepth original; weight_decay then defaults to 0)
+    scheduler: str = "cosine"              # cosine (linear warm-up + cosine) | step (StepLR, no warm-up: FlexDepth original)
+    scheduler_step_size: int = 15          # scheduler: step
+    scheduler_gamma: float = 0.1           # scheduler: step
+    train_max_depth: float | None = None   # photometric, sigmoid-disparity decoder: depth range of the output (FlexDepth KITTI: 100);
+                                           # default = the dataset cap; evaluation still uses the cap for the metrics
+    # FlexDepth stage 2 (original ``--use_step_2``): fresh decoder, two frozen teachers, dynamic mask, uncertainty net
+    stage2_epochs: int = 0                 # 0 = no stage 2; epochs is then the length of stage 1
+    stage2_start_opt_epoch: int = 29       # original ``--start_opt_epoch``: the moving teacher follows the student until this epoch
+    stage2_teacher0_epoch: int = 2         # the moving teacher starts as the model after this (0-based) stage-1 epoch (original: 2)
+    stage2_gamma: float = 0.8              # stage-2 lr: ExponentialLR per epoch
+    var_net: bool = False                  # stage 2: uncertainty net (original ``--use_var_net``)
+    dy_mu: bool = False                    # stage 2: MuPredictor for the mask threshold (original ``--dy_mu``); needs var_net
     num_workers: int = 4
     seed: int = 0
     deterministic: bool = False
     device: str = "auto"
+    precision: str = "auto"                # auto (utils.device: fp32 on Pascal, fp16 autocast otherwise) | fp32
     ckpt_minutes: float = 30.0
     log_every: int = 50
     val_every: int = 1                     # validate every N epochs (and always after the last one)
@@ -236,17 +251,21 @@ class Trainer:
         self.dir.mkdir(parents=True, exist_ok=True)
         set_seed(cfg.seed, cfg.deterministic)
         self.device = pick_device(cfg.device)
-        self.precision = precision_for(self.device)
+        if cfg.precision not in ("auto", "fp32"):
+            raise ValueError(f"precision must be auto or fp32, got {cfg.precision!r}")
+        self.precision = "fp32" if cfg.precision == "fp32" else precision_for(self.device)
         self.model = build_model(cfg.model, cfg.variant).to(self.device)
         self.cap = CAPS.get(cfg.dataset)       # None for the joint pre-training (no depth there)
+        self.range_max = cfg.train_max_depth or self.cap   # depth at disparity 0 of a sigmoid decoder (metrics are capped at self.cap)
+        self.stage, self.stage2, self.teachers, self._first_n = 1, None, None, None
         if cfg.task == "pretrain":
             self._setup_pretrain()
         elif cfg.task == "finetune":
             self._setup_finetune()
         else:
             raise ValueError(f"unknown task {cfg.task!r}")
-        self.opt = torch.optim.AdamW(self.params, lr=self.lr, weight_decay=self.wd)
-        self.sched = _schedule(self.opt, self.epochs, self.warmup, self.eta_min_ratio, self.lr)
+        self.opt = self._optimizer(self.params)
+        self.sched = self._scheduler(self.opt)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.precision == "fp16-mixed")
         self.sampler = (BalancedEpochSampler(self.train_set.sizes, cfg.batch_size, cfg.seed)
                         if isinstance(self.train_set, JointFrames) else EpochSampler(len(self.train_set), cfg.seed))
@@ -259,6 +278,19 @@ class Trainer:
             (self.dir / "config.yaml").write_text(yaml.safe_dump(dataclasses.asdict(cfg), sort_keys=False))
 
     # ------------------------------------------------------------------ setup
+    def _optimizer(self, params):
+        cls = {"adamw": torch.optim.AdamW, "nadam": torch.optim.NAdam}.get(self.cfg.optimizer)
+        if cls is None:
+            raise ValueError(f"optimizer must be adamw or nadam, got {self.cfg.optimizer!r}")
+        return cls(params, lr=self.lr, weight_decay=self.wd)
+
+    def _scheduler(self, opt):
+        if self.cfg.scheduler == "step":
+            return torch.optim.lr_scheduler.StepLR(opt, self.cfg.scheduler_step_size, self.cfg.scheduler_gamma)
+        if self.cfg.scheduler != "cosine":
+            raise ValueError(f"scheduler must be cosine or step, got {self.cfg.scheduler!r}")
+        return _schedule(opt, self.epochs1, self.warmup, self.eta_min_ratio, self.lr)
+
     def _hp(self, name, default):
         v = getattr(self.cfg, name)
         return default if v is None else v
@@ -273,6 +305,7 @@ class Trainer:
         self.lr, self.wd = self._hp("lr", self.recipe.lr), self._hp("weight_decay", self.recipe.weight_decay)
         self.epochs, self.warmup = self._hp("epochs", self.recipe.epochs), self._hp("warmup_epochs", self.recipe.warmup_epochs)
         self.eta_min_ratio = self._hp("eta_min_ratio", self.recipe.eta_min_ratio)
+        self.epochs1 = self.epochs
         if cfg.dataset == "joint":
             if not cfg.train_lists:
                 raise ValueError("dataset 'joint' needs train_lists: {nyu: <frames list>, kitti: <frames list>}")
@@ -299,6 +332,15 @@ class Trainer:
             raise ValueError(f"loss 'zipdepth' is ZipDepth's own loss (affine-invariant inverse depth), not for {cfg.model!r}")
         if cfg.model == "zipdepth" and cfg.loss == "photometric":
             print("[loss] warning: the protocol trains ZipDepth with its own loss (loss: zipdepth), not photometric")
+        if cfg.stage2_epochs:
+            if cfg.loss != "photometric" or cfg.model != "flexdepth":
+                raise ValueError("stage2_epochs is FlexDepth's second training stage: needs model flexdepth and loss photometric")
+        elif cfg.var_net or cfg.dy_mu:
+            raise ValueError("var_net / dy_mu belong to stage 2: set stage2_epochs")
+        if cfg.dy_mu and not cfg.var_net:
+            raise ValueError("dy_mu needs var_net (as in the original, MuPredictor lives with the uncertainty net)")
+        if cfg.train_max_depth and (cfg.loss != "photometric" or self.model.output_kind != "sigmoid_disparity"):
+            raise ValueError("train_max_depth: only for a sigmoid-disparity decoder (FlexDepth) trained with loss photometric")
         if cfg.dataset not in DEPTH_SCALE or cfg.train_lists:
             raise ValueError(f"fine-tuning runs on one dataset (nyu / kitti), got dataset {cfg.dataset!r}"
                              + (" with train_lists" if cfg.train_lists else ""))
@@ -321,6 +363,8 @@ class Trainer:
         self.val_alignment = "scale_shift" if cfg.loss == "zipdepth" else "median"
         if not (self.dir / "last.ckpt").exists():   # initialisation only for a fresh run
             self._init_encoder()
+            if cfg.stage2_epochs and not cfg.freeze_encoder:   # stage 2 re-creates the encoder from this
+                torch.save(self.model.encoder.state_dict(), self.dir / "encoder_init.pt")
         if cfg.freeze_encoder:
             self.model.freeze_encoder()
         self.model.train()                           # frozen encoder stays in eval; unfrozen one updates its BatchNorm
@@ -339,9 +383,12 @@ class Trainer:
         if not cfg.freeze_encoder:                   # one parameter group: encoder and decoder share the lr
             known = {id(p) for p in self.params}
             self.params += [p for p in self.model.encoder.parameters() if id(p) not in known]
-        self.lr, self.wd = self._hp("lr", 1e-4), self._hp("weight_decay", 1e-2)
-        self.epochs, self.warmup = self._hp("epochs", 25), self._hp("warmup_epochs", 1)
+        self.lr, self.wd = self._hp("lr", 1e-4), self._hp("weight_decay", 0.0 if cfg.optimizer == "nadam" else 1e-2)
+        self.epochs1, self.warmup = self._hp("epochs", 25), self._hp("warmup_epochs", 1)
         self.eta_min_ratio = self._hp("eta_min_ratio", 1e-2)
+        if cfg.stage2_epochs and not 0 <= cfg.stage2_teacher0_epoch < self.epochs1:
+            raise ValueError(f"stage2_teacher0_epoch {cfg.stage2_teacher0_epoch} must be a stage-1 epoch (< {self.epochs1})")
+        self.epochs = self.epochs1 + cfg.stage2_epochs
 
     def _init_encoder(self):
         cfg = self.cfg
@@ -385,6 +432,7 @@ class Trainer:
         return {"model": self.model.state_dict(),
                 "criterion": self.criterion.state_dict() if self.criterion is not None else None,
                 "opt": self.opt.state_dict(), "sched": self.sched.state_dict(), "scaler": self.scaler.state_dict(),
+                "stage": self.stage, "stage2": self.stage2.state_dict() if self.stage2 is not None else None,
                 "epoch": self.epoch, "batch_in_epoch": self.batch_in_epoch, "step": self.step,
                 "sums": self.sums, "n": self.n,
                 "rng": _rng_state(), "config": dataclasses.asdict(self.cfg)}
@@ -396,6 +444,10 @@ class Trainer:
         if diff:
             raise ValueError(f"{self.last_ckpt}: config differs from the run being resumed in {diff}; "
                              "use another run name, or delete the run directory to start over")
+        if s.get("stage", 1) == 2:      # rebuild the stage-2 modules, optimizer and scheduler, then load their states
+            self._enter_stage2()
+            if s["stage2"] is not None:
+                self.stage2.load_state_dict(s["stage2"])
         self.model.load_state_dict(s["model"])
         if s["criterion"] is not None and self.criterion is not None:
             self.criterion.load_state_dict(s["criterion"])
@@ -406,6 +458,51 @@ class Trainer:
         self.sums, self.n = s["sums"], s["n"]
         _set_rng_state(s["rng"])
         print(f"[resume] {self.last_ckpt}: epoch {self.epoch}, batch {self.batch_in_epoch}, step {self.step}")
+
+    # ------------------------------------------------------------------ FlexDepth stage 2
+    def _enter_stage2(self):
+        """Original ``set_step2``: teachers = copies of the stage-1 model; fresh decoder (and encoder re-created from its
+        initialisation when it trains); frozen pose net from stage 1; optional uncertainty / mu nets; new optimizer and
+        ExponentialLR. The teacher ``final`` is the model after the last stage-1 epoch; ``first`` is set by
+        :meth:`_refresh_teachers`."""
+        cfg, m = self.cfg, self.model
+        self.teachers = torch.nn.ModuleDict({"final": m.as_teacher(1), "first": m.as_teacher(2)}).to(self.device)
+        self._load_teacher("final", self.epochs1)
+        self._first_n = None
+        m.decoder = build_model(cfg.model, cfg.variant).decoder.to(self.device)
+        if not cfg.freeze_encoder:
+            m.encoder.load_state_dict(torch.load(self.dir / "encoder_init.pt", map_location="cpu", weights_only=True))
+        self.criterion.pose_net.requires_grad_(False)       # the stage-1 pose net, frozen
+        self.stage2 = m.stage2_nets(cfg.dy_mu, cfg.pose_pretrained).to(self.device) if cfg.var_net else None
+        self.params = [p for p in m.decoder_parameters() if p.requires_grad]
+        if self.stage2 is not None:
+            self.params += list(self.stage2.parameters())
+        if not cfg.freeze_encoder:
+            self.params += list(m.encoder.parameters())
+        self.opt = self._optimizer(self.params)
+        self.sched = torch.optim.lr_scheduler.ExponentialLR(self.opt, cfg.stage2_gamma)
+        self.stage = 2
+
+    def _load_teacher(self, name: str, n: int):
+        """Load ``model_epoch<n>.pt`` (n epochs done, 1-based) into a teacher."""
+        sd = torch.load(self.dir / f"model_epoch{n:03d}.pt", map_location="cpu", weights_only=True)
+        self.teachers[name].load_state_dict(sd)
+
+    def _refresh_teachers(self):
+        """Start of a stage-2 epoch ``e``: the moving teacher is the model after epoch ``e - 1`` while
+        ``e1 < e < e1 + stage2_start_opt_epoch`` (original ``run_epoch_step2``), else its last value (the model after
+        the stage-1 epoch ``stage2_teacher0_epoch`` before that). Teachers keep BatchNorm in train mode as in the
+        original, except a frozen encoder (protocol), which stays in eval."""
+        e1, e = self.epochs1, self.epoch
+        k = min(e, e1 + self.cfg.stage2_start_opt_epoch - 1)
+        n = k if k > e1 else self.cfg.stage2_teacher0_epoch + 1
+        if n != self._first_n:
+            self._load_teacher("first", n)
+            self._first_n = n
+        self.teachers.train()
+        if self.cfg.freeze_encoder:
+            for t in self.teachers.values():
+                t.encoder.eval()
 
     def _encode_frozen(self, rgb: torch.Tensor):
         if any(p.requires_grad for p in self.model.encoder.parameters()):
@@ -421,11 +518,24 @@ class Trainer:
         if self.cfg.loss == "photometric":
             b = {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
             feats = self._encode_frozen(b["target_aug"])
-            out = self.model.decode(feats, b["target_aug"].shape[-2:])
-            pred = self._depth(out, b["target_aug"].shape[-2:]).clamp(MIN_DEPTH, self.cap)
+            hw = b["target_aug"].shape[-2:]
+            outs = self.model.decode_scales(feats, hw)
+            pred = [self._depth(outs[0], hw).clamp(MIN_DEPTH, self.range_max)]       # finest scale, as in evaluation
+            pred += [self.model.to_depth(o.float(), max_depth=self.range_max).clamp(MIN_DEPTH, self.range_max)
+                     for o in outs[1:]]
+            var = masks = None
+            if self.stage == 2:
+                with torch.no_grad():                # teachers, mask and mu: no gradient anywhere (as in the original)
+                    t1, t0 = self.teachers["final"], self.teachers["first"]
+                    d1, f1 = t1.decode_teacher(t1.encode(b["target_aug"]))
+                    d0, f0 = t0.decode_teacher(t0.encode(b["target_aug"]))
+                    mu = self.stage2.predict_mu(f1, f0) if self.cfg.dy_mu else 0.1
+                    masks = dynamic_masks(d0, d1, mu)
+                if self.stage2 is not None:
+                    var = self.stage2(torch.cat([b["target_aug"], b["prev_aug"], b["next_aug"]], 1))
             res = self.criterion(
                 pred, b["prev_aug"], b["target_aug"], b["next_aug"],
-                b["prev"], b["target"], b["next"], b["K"], b["inv_K"],
+                b["prev"], b["target"], b["next"], b["K"], b["inv_K"], var=var, masks=masks,
             )
             return res["loss"], {k: v.item() for k, v in res.items()}
         if self.cfg.loss == "zipdepth":
@@ -446,7 +556,7 @@ class Trainer:
     def _depth(self, out, hw):
         """Decoder output -> depth in metres at the ground-truth size ``hw``."""
         pred = F.interpolate(out.float(), size=tuple(hw), mode="bilinear", align_corners=False)
-        return self.model.to_depth(pred, max_depth=self.cap)
+        return self.model.to_depth(pred, max_depth=self.range_max)
 
     def fit(self):
         cfg = self.cfg
@@ -457,6 +567,11 @@ class Trainer:
               f"precision {self.precision} | {len(self.train_set)} samples, {bpe} batches/epoch, {self.epochs} epochs")
         t_ckpt = time.time()
         while self.epoch < self.epochs:
+            if self.stage == 1 and self.epoch >= self.epochs1 and cfg.stage2_epochs:
+                self._enter_stage2()
+                print(f"[stage 2] epoch {self.epoch}: fresh decoder, teachers from model_epoch{self.epochs1:03d}.pt")
+            if self.stage == 2:
+                self._refresh_teachers()
             self.sampler.set(self.epoch, self.batch_in_epoch * cfg.batch_size)
             loader = DataLoader(self.train_set, batch_size=cfg.batch_size, sampler=self.sampler,
                                 num_workers=cfg.num_workers, pin_memory=self.device.type == "cuda",
@@ -473,7 +588,8 @@ class Trainer:
                 self.opt.zero_grad(set_to_none=True)
                 self.scaler.scale(loss).backward()
                 self.scaler.unscale_(self.opt)
-                torch.nn.utils.clip_grad_norm_(self.params, cfg.grad_clip)
+                if cfg.grad_clip > 0:
+                    torch.nn.utils.clip_grad_norm_(self.params, cfg.grad_clip)
                 self.scaler.step(self.opt)
                 self.scaler.update()
                 self.step += 1
@@ -487,7 +603,7 @@ class Trainer:
                 if (time.time() - t_ckpt) / 60 >= cfg.ckpt_minutes:
                     _save_atomic(self._state(), self.last_ckpt)
                     t_ckpt = time.time()
-            row = {"epoch": self.epoch, "step": self.step, "lr": self.opt.param_groups[0]["lr"],
+            row = {"epoch": self.epoch, "step": self.step, **({"stage": self.stage} if cfg.stage2_epochs else {}), "lr": self.opt.param_groups[0]["lr"],
                    "seconds": round(time.time() - t0, 1), **{f"train_{k}": v / max(self.n, 1) for k, v in self.sums.items()}}
             if self.val_set is not None:       # same columns every epoch: empty when the epoch is not validated
                 run_val = (self.epoch + 1) % cfg.val_every == 0 or self.epoch + 1 == self.epochs
@@ -499,6 +615,8 @@ class Trainer:
             self.sums, self.n = {}, 0
             append_csv_row(row, self.dir / "metrics.csv")
             print("[epoch] " + " ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in row.items()))
+            if cfg.task == "finetune":         # one model per epoch (the stage-2 teachers read them): written before last.ckpt
+                _save_atomic(self.model.state_dict(), self.dir / f"model_epoch{self.epoch:03d}.pt")
             _save_atomic(self._state(), self.last_ckpt)
             t_ckpt = time.time()
         if self.cfg.task == "pretrain":
@@ -530,6 +648,7 @@ def evaluate_run(cfg: RunConfig, test_list: str, weights: str | None = None) -> 
     tr.device = pick_device(cfg.device)
     tr.precision = precision_for(tr.device)
     tr.cap = CAPS[cfg.dataset]
+    tr.range_max = cfg.train_max_depth or tr.cap
     tr.model = build_model(cfg.model, cfg.variant).to(tr.device)
     run_dir = paths.runs_root() / cfg.name
     tr.model.load_state_dict(torch.load(weights or run_dir / "model.pt", map_location="cpu", weights_only=True))
@@ -570,7 +689,7 @@ def evaluate_public(
                        dataset=dataset, image_size=list(size), device=device)
     tr.device = dev
     tr.precision = precision_for(dev)
-    tr.cap = CAPS[dataset]
+    tr.cap = tr.range_max = CAPS[dataset]
     tr.model = model
 
     test = DepthPairs(_resolve(str(test_list)), paths.data_root(), size, DEPTH_SCALE[dataset])

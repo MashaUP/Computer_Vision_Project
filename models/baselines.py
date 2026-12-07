@@ -58,6 +58,10 @@ class DepthBaseline(nn.Module):
     def decode(self, feats: list[torch.Tensor], hw: tuple[int, int]) -> torch.Tensor:
         raise NotImplementedError
 
+    def decode_scales(self, feats: list[torch.Tensor], hw: tuple[int, int]) -> list[torch.Tensor]:
+        """Every output scale the photometric loss uses, finest first (default: only ``decode``)."""
+        return [self.decode(feats, hw)]
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.decode(self.encode(x), x.shape[-2:])
 
@@ -105,9 +109,52 @@ class FlexDepth(DepthBaseline):
     def decode(self, feats, hw):
         return self.decoder(feats)[("disp", 0)]
 
+    def decode_scales(self, feats, hw):
+        out = self.decoder(feats)               # Monodepth2 decoder: 4 sigmoid disparities, 1/1 .. 1/8
+        return [out[("disp", s)] for s in range(4)]
+
     def to_depth(self, out, min_depth=0.1, max_depth=80.0):
         # Monodepth2 disp_to_depth: sigmoid disparity spans [1/max_depth, 1/min_depth]
         return 1.0 / (1.0 / max_depth + (1.0 / min_depth - 1.0 / max_depth) * out)
+
+    # ---- stage 2 of the original FlexDepth training (training/trainer.py, stage2_epochs > 0)
+    def as_teacher(self, freeze: int) -> "FlexDepth":
+        """Frozen copy whose decoder also returns its last feature map: ``freeze`` 1 = the end-of-stage-1 teacher,
+        2 = the moving teacher (the keys ``disp_f`` / ``disp_f_0`` of the original decoder)."""
+        # a fresh model + state_dict, not deepcopy: the encoder / decoder cache graph-carrying tensors of their last forward
+        t = FlexDepth(self.scale).to(next(self.parameters()).device)
+        t.load_state_dict(self.state_dict())
+        t.decoder.freeze = freeze
+        return t.requires_grad_(False)
+
+    def decode_teacher(self, feats):
+        """Teacher heads: the 4 sigmoid disparities and the decoder feature map ``(B, C, H, W)`` for MuPredictor."""
+        out, k = self.decoder(feats), ("" if self.decoder.freeze == 1 else "_0")
+        return [out[(f"disp_f{k}", s)] for s in range(4)], out[f"feature_disp{k}"]
+
+    def stage2_nets(self, dy_mu: bool, pretrained: bool = True) -> "FlexDepthStage2":
+        return FlexDepthStage2(self.decoder.num_ch_dec[1], dy_mu, pretrained)
+
+
+class FlexDepthStage2(nn.Module):
+    """Uncertainty net of the original stage 2 (3-frame ResNet-18 + ``VarDecoder``) and, with ``dy_mu``, ``MuPredictor``."""
+
+    def __init__(self, mu_channels: int, dy_mu: bool, pretrained: bool = True):
+        super().__init__()
+        with loader.isolated_import("flexdepth", chdir=True):
+            import networks
+
+            self.var_encoder = networks.ResnetEncoder(18, pretrained, num_input_images=3)
+            self.var_decoder = networks.VarDecoder(self.var_encoder.num_ch_enc, range(4))
+            self.mu = networks.MuPredictor(mu_channels, target_mu=0.1) if dy_mu else None
+
+    def forward(self, frames):
+        """``frames``: target, previous, next concatenated ``(B, 9, H, W)`` -> 4 variance maps in (0, 1)."""
+        out = self.var_decoder(self.var_encoder(frames))
+        return [out[("var", s)] for s in range(4)]
+
+    def predict_mu(self, f_final, f_first):
+        return self.mu(f_final, f_first)           # (B, 1, 1, 1) in [0.08, 0.15]
 
 
 class ZipDepth(DepthBaseline):

@@ -34,7 +34,16 @@ so LeJEPA gains are compared **within** each model, not across models.
    (random, LeJEPA classic, LeJEPA dense), **separately on NYU and on KITTI**, **1 seed for now**
    (`training/trainer.py`, `task: finetune`). The same jointly pre-trained encoder is used for both datasets.
    - Loss (decided 28/11): the original loss of each model. FlexDepth and BoRe-Depth: photometric
-     self-supervised loss on frame triplets (`training/photometric.py`, `loss: photometric`). ZipDepth:
+     self-supervised loss on frame triplets (`training/photometric.py`, `loss: photometric`); FlexDepth on
+     its 4 decoder disparities as in Monodepth2 (7/12, after the collapse of the KITTI dense run), BoRe-Depth
+     on its finest output. Every fine-tuning saves `model_epoch<NNN>.pt` per epoch; `precision: fp32` forces fp32.
+     FlexDepth follows its original recipe (`configs/runs/finetune_flexdepth_{kitti,nyu}_photometric.yaml`): NAdam without
+     weight decay, StepLR(15, 0.1), gradient clipping 10, depth range 0.1 / 100 m on KITTI (`train_max_depth`; metrics stay
+     capped at 80) and **both stages**: 30 epochs, then `stage2_epochs: 20` with a fresh decoder, two frozen copies of the
+     stage-1 model as teachers, a dynamic mask `|d0^0.7 - d1^0.7| < mu` on the photometric error, the uncertainty net
+     (`var_net`) and MuPredictor (`dy_mu`). The protocol overrides the encoder: it is our init (frozen; re-created from the
+     same init in stage 2 for the unfrozen ablation). MuPredictor receives no gradient (as in the original, the mask is
+     not differentiable): its `mu` is a fixed function of its initial weights. ZipDepth:
      its own `ZipDepthLoss` (SSI after median/MAD normalisation + 4-scale gradient matching, weights 1 / 2)
      on Depth Anything V2 Large pseudo-depth, as in its original distillation (`loss: zipdepth`;
      targets from `scripts/make_pseudo_depth.py`, on the middle frames of the same triplet lists).
