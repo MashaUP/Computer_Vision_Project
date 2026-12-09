@@ -6,7 +6,7 @@
 # bf16 (never used: fp16 autocast on Volta and newer, fp32 on Pascal), the encoder trained (protocol: frozen,
 # only cross_scale.low_to_high trains with the decoder; freeze_encoder: false = the unfrozen ablation).
 # Pseudo-depth first: python scripts/make_pseudo_depth.py --dataset kitti --list splits/kitti_raw_triplets_train.txt
-# Set init / encoder_ckpt / name per arm:  --set init=random bn_lists=... | init=lejepa encoder_ckpt=...
+# Set init / encoder_ckpt / name per arm:  --set init=random (no encoder_ckpt) | init=lejepa encoder_ckpt=...
 task: finetune
 name: finetune_zipdepth_kitti_dense_zip_seed0
 model: zipdepth
@@ -27,6 +27,7 @@ grad_clip: 1.0
 batch_size: 96              # original; lower it (and scale lr) if it does not fit the GPU
 epochs: 25
 seed: 0
-# Random arm (protocol): init: random, no encoder_ckpt, BatchNorm re-estimated on the joint pre-training frames
-# bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
-# bn_image_size: [288, 384]   # image_size of the joint pre-training
+# BatchNorm (protocol 9/12): both arms re-estimate the statistics on the same joint pre-training frames (same list, size
+# and number of batches). For init: random drop encoder_ckpt; nothing else changes.
+bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
+bn_image_size: [288, 384]   # image_size of the joint pre-training

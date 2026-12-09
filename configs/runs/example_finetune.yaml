@@ -15,3 +15,7 @@ lr: 1.0e-4
 weight_decay: 1.0e-2
 batch_size: 16
 seed: 0
+# BatchNorm (protocol 9/12): both arms re-estimate the statistics on the same joint pre-training frames (same list, size
+# and number of batches). For init: random drop encoder_ckpt; nothing else changes.
+bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
+bn_image_size: [288, 384]   # image_size of the joint pre-training

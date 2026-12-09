@@ -97,8 +97,10 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
    (no booking): `--set max_steps_per_epoch=2 epochs=1 batch_size=4 device=cpu name=<test name>`.
 2. From the first real runs: batch size that fits (fp32 on the GTX, fp16 on the Titan), time per epoch, then the
    GPU-credit plan for the 6 pre-trainings + 36 fine-tunings (18 frozen + 18 unfrozen).
-3. Random arm BatchNorm frames: **decided** (29/11): the joint pre-training frames (`bn_lists`, `bn_image_size`
-   in the fine-tuning config), on both NYU and KITTI fine-tuning.
+3. BatchNorm frames: **decided** (29/11 random arm, 9/12 LeJEPA arms too): both arms re-estimate BatchNorm on the
+   joint pre-training frames (`bn_lists`, `bn_image_size` in every fine-tuning config), on NYU and KITTI fine-tuning.
+4. NYU frames (9/12): pre-training, BatchNorm and fine-tuning all read the rectified PNGs; `nyu/rect` must cover
+   `splits/nyu_raw_frames_stride10.txt` (`scripts/train_flexdepth_nyu.py --make-png --list <list>`), a missing PNG is an error.
 
 ## Open items
 - Step-3 loss: `photometric` (FlexDepth, BoRe) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`

@@ -151,9 +151,17 @@ lists were also checked on every path of every line.
   budget for every arm.
 - Frozen encoder always in eval mode (`DepthBaseline.freeze_encoder()`), so BatchNorm statistics never change.
   Unfrozen ablation: encoder in train mode, same optimiser, learning rate and schedule as the decoder.
-- Random arm: BatchNorm statistics re-estimated before freezing on the same balanced NYU + KITTI frames used by
-  LeJEPA (decided 29/11: `bn_lists` = the pre-training `train_lists`, `bn_image_size` = its `image_size`, same 4:3
-  KITTI crop), for both the NYU and the KITTI fine-tuning, so the three arms differ only in the weights.
+- BatchNorm, **both arms** (random since 29/11; LeJEPA arms since 9/12): statistics re-estimated before freezing on
+  the same balanced NYU + KITTI frames used by LeJEPA (`bn_lists` = the pre-training `train_lists`, `bn_image_size` =
+  its `image_size`, same 4:3 KITTI crop, `bn_recal_batches` batches), for both the NYU and the KITTI fine-tuning, so the
+  three arms differ only in the weights. The LeJEPA running statistics come from augmented 224 / 98 px crops and are
+  not those of the clean frames the decoder sees. `init: public` keeps the released statistics. The recalibration
+  restores each BatchNorm momentum afterwards (an unfrozen encoder would otherwise average every batch ever seen).
+- NYU frames (decided 9/12): pre-training, BatchNorm re-estimation and fine-tuning all read the rectified PNGs
+  (`nyu/rect/`, 448 x 608), never the raw `.ppm`. `nyu/rect` must cover `splits/nyu_raw_frames_stride10.txt` as well as
+  the triplets: `python scripts/train_flexdepth_nyu.py --make-png --list splits/nyu_raw_frames_stride10.txt` (and
+  once without `--list` for the triplets). A frame without its PNG is an error. NYU pre-trainings started before this
+  (raw `.ppm`) must be restarted.
 
 ## Numerics
 - Pascal GPUs train in fp32, newer GPUs in fp16 autocast, never bf16 (SIGReg diverged in bf16 in phase 1):

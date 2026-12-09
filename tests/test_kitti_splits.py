@@ -41,15 +41,15 @@ def test_make_splits_excludes_test_and_separates_val(tmp_path):
             (dep_dir / f"{idx:010d}.png").write_bytes(b"")
 
     ref = tmp_path / "eigen_test_ref.txt"
-    ref.write_text(f"2011_09_26/{test_drive} 1 l\n2011_09_26/{test_drive} 99 l\n")
+    ref.write_text(f"2011_09_26/{test_drive} 1 l\n2011_09_26/{test_drive} 2 l\n")
 
-    counts = make_splits(data, eigen_test_ref=ref)
+    counts = make_splits(data, eigen_test_ref=ref, expected_test_pairs=2)
     assert counts["kitti_test_drives.txt"] == 28
     assert counts["kitti_raw_frames.txt"] == 3
     assert counts["kitti_raw_triplets_train.txt"] == 1
     assert counts["kitti_raw_triplets_val.txt"] == 1
     assert counts["kitti_labeled_val.txt"] == 3
-    assert counts["kitti_eigen_test.txt"] == 1
+    assert counts["kitti_eigen_test.txt"] == 2
 
     splits = data / "splits"
     for name in ("kitti_raw_frames.txt", "kitti_raw_triplets_train.txt", "kitti_raw_triplets_val.txt", "kitti_labeled_val.txt"):
@@ -82,3 +82,24 @@ def test_check_list_kitti_rejects_test_and_val(tmp_path, monkeypatch):
     ok_lst.write_text("kitti/rgb/2011_09_26/2011_09_26_drive_0022_sync/image_02/data/0000000000.png\n")
     check_list(ok_lst, "kitti", "pretrain")
     check_list(ok_lst, "kitti", "train")
+
+
+def test_make_splits_fails_loudly_on_a_wrong_test_list(tmp_path):
+    data = tmp_path / "data"
+    drive = "2011_09_26_drive_0002_sync"
+    img_dir = data / "kitti" / "rgb" / "2011_09_26" / drive / "image_02" / "data"
+    dep_dir = data / "kitti" / "depth" / "data_depth_annotated" / "train" / drive / "proj_depth" / "groundtruth" / "image_02"
+    img_dir.mkdir(parents=True)
+    dep_dir.mkdir(parents=True)
+    (img_dir / "0000000001.png").write_bytes(b"")
+    (dep_dir / "0000000001.png").write_bytes(b"")
+    ref = tmp_path / "ref.txt"
+    ref.write_text(f"2011_09_26/{drive} 1 l\n")
+    with pytest.raises(ValueError, match="expected 652"):
+        make_splits(data, eigen_test_ref=ref)                       # 1 pair, the full dataset has 652
+    assert not (data / "splits" / "kitti_eigen_test.txt").exists()   # nothing written
+    ref.write_text(f"2011_09_26/{drive} 1 l\n2011_09_26/{drive} 7 l\n")
+    with pytest.raises(ValueError, match="missing from"):
+        make_splits(data, eigen_test_ref=ref, expected_test_pairs=1)  # frame 7 is not on disk
+    with pytest.raises(FileNotFoundError, match="reference"):
+        make_splits(data, eigen_test_ref=tmp_path / "nope.txt")

@@ -129,6 +129,14 @@ class RunConfig:
         return cls(**cfg)
 
 
+def _config_default(name: str, fallback):
+    """Dataclass default of a config key (``fallback`` for the required ones)."""
+    f = next(f for f in dataclasses.fields(RunConfig) if f.name == name)
+    if f.default is not dataclasses.MISSING:
+        return f.default
+    return f.default_factory() if f.default_factory is not dataclasses.MISSING else fallback
+
+
 def parse_overrides(pairs: list[str]) -> dict:
     """``key=value`` strings, values parsed as YAML (``epochs=2``, ``crop=[352,1216]``)."""
     out = {}
@@ -239,6 +247,7 @@ def _set_rng_state(s):
 def recalibrate_batchnorm(encode, encoder: torch.nn.Module, batches, device) -> int:
     """Re-estimate BatchNorm running statistics (cumulative average) without touching any weight."""
     bns = [m for m in encoder.modules() if isinstance(m, torch.nn.modules.batchnorm._BatchNorm)]
+    momenta = [m.momentum for m in bns]
     for m in bns:
         m.reset_running_stats()
         m.momentum = None
@@ -248,6 +257,8 @@ def recalibrate_batchnorm(encode, encoder: torch.nn.Module, batches, device) -> 
         encode(x.to(device))
         n += 1
     encoder.eval()
+    for m, mom in zip(bns, momenta):      # momentum None would make later training average all batches ever seen
+        m.momentum = mom
     return n
 
 
@@ -313,10 +324,7 @@ class Trainer:
         if self.cfg.scheduler == "onecycle":    # ZipDepth scripts/train.py: per-step OneCycleLR, max_lr = lr
             if self.cfg.task != "finetune" or self.cfg.stage2_epochs:
                 raise ValueError("scheduler onecycle is for fine-tuning without stage 2")
-            bpe = math.ceil(len(self.train_set) / self.cfg.batch_size)     # same count as fit(): never fewer steps
-            if self.cfg.max_steps_per_epoch:
-                bpe = min(bpe, self.cfg.max_steps_per_epoch)
-            return torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=self.lr, total_steps=self.epochs1 * bpe, pct_start=0.05,
+            return torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=self.lr, total_steps=self.epochs1 * self.bpe, pct_start=0.05,
                                                        anneal_strategy="cos", div_factor=25.0, final_div_factor=1000.0)
         if self.cfg.scheduler != "cosine":
             raise ValueError(f"scheduler must be cosine, step or onecycle, got {self.cfg.scheduler!r}")
@@ -358,7 +366,7 @@ class Trainer:
             if cfg.train_lists:
                 raise ValueError("train_lists is only for dataset 'joint'; use train_list")
             check_list(_resolve(cfg.train_list), cfg.dataset, "pretrain")
-            self.train_set = ImageList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size)
+            self.train_set = ImageList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size, dataset=cfg.dataset)
         self.val_set = None
 
     def _setup_finetune(self):
@@ -432,37 +440,43 @@ class Trainer:
         if cfg.init == "lejepa":
             state = torch.load(cfg.encoder_ckpt, map_location="cpu", weights_only=True)
             self.model.encoder.load_state_dict(state, strict=True)
+            if cfg.bn_lists:        # protocol (9/12): both arms re-estimate BatchNorm on the same frames
+                self._recalibrate_bn()
         elif cfg.init == "random":
-            if cfg.bn_lists:
-                # same balanced NYU + KITTI frames (and crop) as the LeJEPA arms: the arms differ only in the weights
-                if cfg.bn_list:
-                    raise ValueError("set bn_list or bn_lists, not both")
-                for name, lst in cfg.bn_lists.items():
-                    if name not in DEPTH_SCALE:
-                        raise ValueError(f"bn_lists: unknown dataset {name!r} (expected nyu / kitti)")
-                    check_list(_resolve(lst), name, "bn")
-                frames = JointFrames({n: _resolve(lst) for n, lst in cfg.bn_lists.items()}, paths.data_root(),
-                                     cfg.bn_image_size or cfg.image_size)
-                sampler = BalancedEpochSampler(frames.sizes, cfg.batch_size, cfg.seed)
-                loader = DataLoader(frames, batch_size=cfg.batch_size, sampler=sampler, num_workers=cfg.num_workers,
-                                    worker_init_fn=seed_worker)
-            else:
-                if cfg.bn_list is None:
-                    print("[bn] warning: no bn_list, using the RGB frames of train_list (not unlabelled frames)")
-                check_list(_resolve(cfg.bn_list or cfg.train_list), cfg.dataset, "bn")
-                frames = ImageList(_resolve(cfg.bn_list or cfg.train_list), paths.data_root(), cfg.image_size)
-                frames.items = [it[:1] for it in frames.items]
-                loader = DataLoader(frames, batch_size=cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
-                                    worker_init_fn=seed_worker, generator=torch.Generator().manual_seed(cfg.seed))
-            batches = (x for i, x in enumerate(loader) if i < cfg.bn_recal_batches)
-            n = recalibrate_batchnorm(self.model.encode, self.model.encoder, batches, self.device)
-            print(f"[bn] BatchNorm statistics re-estimated on {n} batches of unlabelled frames")
-        elif cfg.init == "public":
+            self._recalibrate_bn()
+        elif cfg.init == "public":  # released weights keep their own statistics
             if not cfg.encoder_ckpt:
                 raise ValueError("init='public' requires encoder_ckpt")
             load_public_weights(self.model, cfg.encoder_ckpt, encoder_only=True)
         else:
             raise ValueError(f"unknown init {cfg.init!r}")
+
+    def _recalibrate_bn(self):
+        cfg = self.cfg
+        if cfg.bn_lists:
+            # same balanced NYU + KITTI frames (and crop) as the LeJEPA pre-training: the arms differ only in the weights
+            if cfg.bn_list:
+                raise ValueError("set bn_list or bn_lists, not both")
+            for name, lst in cfg.bn_lists.items():
+                if name not in DEPTH_SCALE:
+                    raise ValueError(f"bn_lists: unknown dataset {name!r} (expected nyu / kitti)")
+                check_list(_resolve(lst), name, "bn")
+            frames = JointFrames({n: _resolve(lst) for n, lst in cfg.bn_lists.items()}, paths.data_root(),
+                                 cfg.bn_image_size or cfg.image_size)
+            sampler = BalancedEpochSampler(frames.sizes, cfg.batch_size, cfg.seed)
+            loader = DataLoader(frames, batch_size=cfg.batch_size, sampler=sampler, num_workers=cfg.num_workers,
+                                worker_init_fn=seed_worker)
+        else:
+            if cfg.bn_list is None:
+                print("[bn] warning: no bn_list, using the RGB frames of train_list (not unlabelled frames)")
+            check_list(_resolve(cfg.bn_list or cfg.train_list), cfg.dataset, "bn")
+            frames = ImageList(_resolve(cfg.bn_list or cfg.train_list), paths.data_root(), cfg.image_size, dataset=cfg.dataset)
+            frames.items = [it[:1] for it in frames.items]
+            loader = DataLoader(frames, batch_size=cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
+                                worker_init_fn=seed_worker, generator=torch.Generator().manual_seed(cfg.seed))
+        batches = (x for i, x in enumerate(loader) if i < cfg.bn_recal_batches)
+        n = recalibrate_batchnorm(self.model.encode, self.model.encoder, batches, self.device)
+        print(f"[bn] BatchNorm statistics re-estimated on {n} batches of unlabelled frames")
 
     # ------------------------------------------------------------------ checkpoints
     def _state(self):
@@ -498,7 +512,7 @@ class Trainer:
     def _resume(self):
         s = torch.load(self.last_ckpt, map_location="cpu", weights_only=False)
         new = dataclasses.asdict(self.cfg)
-        diff = sorted(k for k in new if k not in RESUME_FREE and new[k] != s["config"].get(k, new[k]))
+        diff = sorted(k for k in new if k not in RESUME_FREE and new[k] != s["config"].get(k, _config_default(k, new[k])))
         if diff:
             raise ValueError(f"{self.last_ckpt}: config differs from the run being resumed in {diff}; "
                              "use another run name, or delete the run directory to start over")
@@ -708,7 +722,7 @@ def evaluate_run(cfg: RunConfig, test_list: str, weights: str | None = None) -> 
     tr = Trainer.__new__(Trainer)
     tr.cfg = cfg
     tr.device = pick_device(cfg.device)
-    tr.precision = precision_for(tr.device)
+    tr.precision = "fp32" if cfg.precision == "fp32" else precision_for(tr.device)    # as Trainer.__init__
     tr.cap = CAPS[cfg.dataset]
     tr.range_max = cfg.train_max_depth or tr.cap
     tr.model = build_model(cfg.model, cfg.variant).to(tr.device)
@@ -721,6 +735,9 @@ def evaluate_run(cfg: RunConfig, test_list: str, weights: str | None = None) -> 
 
 
 DEFAULT_EVAL_SIZE = {"nyu": (256, 320), "kitti": (192, 640)}
+# depth range of the disparity sigmoid the public weights were trained with, when it is not the metric cap
+# (FlexDepth KITTI: --max_depth 100, converted with 100 by its evaluate_depth.py, then capped at 80)
+PUBLIC_RANGE = {("flexdepth", "kitti"): 100.0}
 
 
 def evaluate_public(
@@ -751,7 +768,8 @@ def evaluate_public(
                        dataset=dataset, image_size=list(size), device=device)
     tr.device = dev
     tr.precision = precision_for(dev)
-    tr.cap = tr.range_max = CAPS[dataset]
+    tr.cap = CAPS[dataset]
+    tr.range_max = PUBLIC_RANGE.get((model_name, dataset), tr.cap)
     tr.model = model
 
     test = DepthPairs(_resolve(str(test_list)), paths.data_root(), size, DEPTH_SCALE[dataset])

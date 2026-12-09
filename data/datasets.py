@@ -148,15 +148,16 @@ class ImageList(Dataset):
     KITTI in the joint pre-training). Without it the whole frame is resized, as for NYU (already 4:3).
     """
 
-    def __init__(self, list_file, root, size, aspect_crop: bool = False):
+    def __init__(self, list_file, root, size, aspect_crop: bool = False, dataset: str | None = None):
         self.items = read_list(list_file)
-        self.root, self.size, self.aspect_crop = Path(root), tuple(size), aspect_crop
+        self.root, self.size, self.aspect_crop, self.dataset = Path(root), tuple(size), aspect_crop, dataset
+        check_rect(self.root, [it[0] for it in self.items], dataset, list_file)
 
     def __len__(self):
         return len(self.items)
 
     def __getitem__(self, i):
-        x = load_rgb(self.root / self.items[i][0])
+        x = load_rgb(frame_path(self.root, self.items[i][0], self.dataset) if self.dataset else self.root / self.items[i][0])
         if self.aspect_crop:
             x = random_aspect_crop(x, self.size[0] / self.size[1])
         return resize(x, self.size)
@@ -178,7 +179,7 @@ class JointFrames(Dataset):
         if unknown or len(lists) < 2:
             raise ValueError(f"joint pre-training needs at least two of {sorted(JOINT_CROP)}, got {sorted(lists)}")
         self.names = list(lists)
-        self.sources = [ImageList(lists[n], root, size, aspect_crop=JOINT_CROP[n]) for n in self.names]
+        self.sources = [ImageList(lists[n], root, size, aspect_crop=JOINT_CROP[n], dataset=n) for n in self.names]
         self.sizes = [len(s) for s in self.sources]
         if 0 in self.sizes:
             raise ValueError(f"empty frame list in joint pre-training: {dict(zip(self.names, self.sizes))}")
@@ -247,7 +248,27 @@ def frame_path(root: Path, rel: str, dataset: str) -> Path:
             png = (root / "nyu" / "rect" / p.relative_to("nyu/raw")).with_suffix(".png")
             if png.exists():
                 return png
+            if (root / "nyu" / "rect").is_dir():   # the cache is in use: a raw .ppm would have other geometry (and intrinsics)
+                raise FileNotFoundError(f"{png} missing: rectified NYU frames must cover every list "
+                                        "(scripts/train_flexdepth_nyu.py --make-png on that list)")
     return root / rel
+
+
+def check_rect(root: Path, rels: list[str], dataset: str | None, list_file) -> None:
+    """Fail at construction (not hours into a run) when NYU frames lack their rectified PNG while ``nyu/rect`` is in use."""
+    if dataset != "nyu" or not (Path(root) / "nyu" / "rect").is_dir():
+        return
+    missing = [r for r in rels if not frame_path_exists(root, r)]
+    if missing:
+        raise FileNotFoundError(f"{len(missing)}/{len(rels)} frames of {list_file} have no rectified PNG in nyu/rect "
+                                f"(first: {missing[0]}); run scripts/train_flexdepth_nyu.py --make-png on this list")
+
+
+def frame_path_exists(root: Path, rel: str) -> bool:
+    try:
+        return frame_path(root, rel, "nyu").exists()
+    except FileNotFoundError:
+        return False
 
 
 def target_frame(tokens: list[str]) -> str:
@@ -294,6 +315,7 @@ class PseudoDepthList(Dataset):
     def __init__(self, list_file, root, size, dataset: str, teacher: str = "dav2_vitl", train: bool = True):
         self.items = read_list(list_file)
         self.root, self.size, self.dataset, self.teacher, self.train = Path(root), tuple(size), dataset, teacher, train
+        check_rect(self.root, [target_frame(it) for it in self.items], dataset, list_file)
         missing = [t for t in (target_frame(it) for it in self.items)
                    if not pseudo_depth_path(self.root, teacher, t).exists()]
         if missing:
@@ -339,6 +361,7 @@ class TripletList(Dataset):
         self.items = read_list(list_file)
         self.root, self.size, self.dataset, self.train = Path(root), tuple(size), dataset, train
         self._jitter = ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1)
+        check_rect(self.root, [r for it in self.items for r in it[:3]], dataset, list_file)
 
     def __len__(self):
         return len(self.items)

@@ -410,8 +410,16 @@ def _find_depth_file(depth_dir: Path, drive_name: str, frame_name: str) -> Path 
     return None
 
 
-def make_splits(data_root: Path, kitti_rel: str = "kitti", eigen_test_ref: Path | None = None) -> dict[str, int]:
-    """Generate leak-free KITTI split lists under ``<data_root>/splits/``."""
+EIGEN_TEST_PAIRS = 652   # Eigen test frames that have an annotated (improved) ground truth
+
+
+def make_splits(data_root: Path, kitti_rel: str = "kitti", eigen_test_ref: Path | None = None,
+                expected_test_pairs: int = EIGEN_TEST_PAIRS) -> dict[str, int]:
+    """Generate leak-free KITTI split lists under ``<data_root>/splits/``.
+
+    Fails (writing nothing) when the Eigen reference list is missing, when a frame it names is not on disk, or when
+    the test list does not end up with ``expected_test_pairs`` pairs (652 on the full dataset), as the NYU extraction
+    checks 795 / 654."""
     data_root = Path(data_root)
     kitti_dir = data_root / kitti_rel
     rgb_dir = kitti_dir / "rgb"
@@ -465,19 +473,29 @@ def make_splits(data_root: Path, kitti_rel: str = "kitti", eigen_test_ref: Path 
             if dp is not None:
                 val_pairs.append(f"{f.relative_to(data_root)} {dp.relative_to(data_root)}")
 
+    if not ref.is_file():
+        raise FileNotFoundError(f"Eigen test reference {ref} missing (git submodule update --init --recursive)")
     test_pairs: list[str] = []
-    if ref.is_file():
-        for ln in ref.read_text().splitlines():
-            parts = ln.split()
-            if len(parts) < 2:
-                continue
-            drive_rel, idx = parts[0], int(parts[1])
-            drive_name = Path(drive_rel).name
-            fname = f"{idx:010d}.png"
-            rgb_p = rgb_dir / drive_rel / "image_02" / "data" / fname
-            dp = _find_depth_file(depth_dir, drive_name, fname)
-            if rgb_p.is_file() and dp is not None:
-                test_pairs.append(f"{rgb_p.relative_to(data_root)} {dp.relative_to(data_root)}")
+    no_rgb: list[str] = []
+    for ln in ref.read_text().splitlines():
+        parts = ln.split()
+        if len(parts) < 2:
+            continue
+        drive_rel, idx = parts[0], int(parts[1])
+        drive_name = Path(drive_rel).name
+        fname = f"{idx:010d}.png"
+        rgb_p = rgb_dir / drive_rel / "image_02" / "data" / fname
+        dp = _find_depth_file(depth_dir, drive_name, fname)
+        if not rgb_p.is_file():
+            no_rgb.append(f"{drive_rel}/{fname}")
+        elif dp is not None:      # Eigen frames without an annotated ground truth are not part of the 652
+            test_pairs.append(f"{rgb_p.relative_to(data_root)} {dp.relative_to(data_root)}")
+    if no_rgb:
+        raise ValueError(f"{len(no_rgb)} Eigen test frames missing from {rgb_dir} (first: {no_rgb[0]}): "
+                         "download is incomplete, no split written")
+    if len(test_pairs) != expected_test_pairs:
+        raise ValueError(f"Eigen test list has {len(test_pairs)} pairs, expected {expected_test_pairs}: "
+                         "annotated depth missing or incomplete, no split written")
 
     files = {
         "kitti_test_drives.txt": sorted(EIGEN_TEST_DRIVES),

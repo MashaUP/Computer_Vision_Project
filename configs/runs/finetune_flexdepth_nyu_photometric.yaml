@@ -4,7 +4,7 @@
 # except what the protocol fixes: the depth encoder is our init (frozen; freeze_encoder: false = the unfrozen ablation).
 # Stage 1 = epochs 0-29 (decoder + pose net, StepLR(15, 0.1)); stage 2 = 20 more epochs (fresh decoder, frozen stage-1
 # teachers, dynamic mask, uncertainty net, MuPredictor, ExponentialLR 0.8). model_epoch<NNN>.pt of the run feed the teachers.
-# Set init / encoder_ckpt / name per arm:  --set init=random bn_lists=... | init=lejepa encoder_ckpt=...
+# Set init / encoder_ckpt / name per arm:  --set init=random (no encoder_ckpt) | init=lejepa encoder_ckpt=...
 task: finetune
 name: finetune_flexdepth_nyu_dense_photo_seed0
 model: flexdepth
@@ -32,6 +32,7 @@ stage2_gamma: 0.8           # stage-2 ExponentialLR
 var_net: true               # original --use_var_net
 dy_mu: true                 # original --dy_mu
 seed: 0
-# Random arm (protocol): init: random, no encoder_ckpt, BatchNorm re-estimated on the joint pre-training frames
-# bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
-# bn_image_size: [288, 384]   # image_size of the joint pre-training
+# BatchNorm (protocol 9/12): both arms re-estimate the statistics on the same joint pre-training frames (same list, size
+# and number of batches). For init: random drop encoder_ckpt; nothing else changes.
+bn_lists: {nyu: splits/nyu_raw_frames_stride10.txt, kitti: splits/kitti_raw_frames.txt}
+bn_image_size: [288, 384]   # image_size of the joint pre-training

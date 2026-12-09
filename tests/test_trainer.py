@@ -400,3 +400,82 @@ def test_resume_refuses_a_changed_recipe_and_accepts_an_older_checkpoint(roots, 
     assert "no stored recipe" in capsys.readouterr().out and (runs / "rec/recipe.yaml").exists()
     tr.fit()
     assert torch.load(ckpt, weights_only=False)["recipe"]["lambd"] == 0.02
+
+
+# ---------------------------------------------------------------- audit fixes (9/12)
+def test_recalibrate_batchnorm_restores_momentum_and_changes_stats():
+    from training.trainer import recalibrate_batchnorm
+    enc = torch.nn.Sequential(torch.nn.Conv2d(3, 4, 3), torch.nn.BatchNorm2d(4))
+    bn = enc[1]
+    before = bn.running_mean.clone()
+    n = recalibrate_batchnorm(enc, enc, [torch.rand(2, 3, 8, 8) + 2 for _ in range(3)], "cpu")
+    assert n == 3 and bn.momentum == 0.1                       # not left at None (cumulative average)
+    assert not torch.equal(bn.running_mean, before) and not enc.training
+
+
+def test_resume_compares_a_missing_config_key_with_its_default(roots):
+    _, runs = roots
+    first = Trainer(_pretrain_cfg(epochs=2))
+    first.epochs = 1
+    first.fit()
+    ckpt = runs / "pre" / "last.ckpt"
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
+    del state["config"]["grad_clip"]                           # a run from before the key existed
+    torch.save(state, ckpt)
+    default = RunConfig.__dataclass_fields__["grad_clip"].default
+    with pytest.raises(ValueError, match="grad_clip"):
+        Trainer(_pretrain_cfg(epochs=2, grad_clip=default + 1.0))   # non-default value: refused
+    Trainer(_pretrain_cfg(epochs=2, grad_clip=default))             # default value: resumes
+
+
+def test_evaluate_run_honours_precision_fp32(roots, monkeypatch):
+    import training.trainer as T
+    _, runs = roots
+    seen = {}
+
+    def fake_eval(self, test):
+        seen["p"] = self.precision
+        return {}
+    monkeypatch.setattr(T.Trainer, "evaluate", fake_eval)
+    monkeypatch.setattr(T, "precision_for", lambda dev: "fp16-mixed")
+    (runs / "ev_prec").mkdir(parents=True)
+    torch.save(build_model("meter", "xxs").state_dict(), runs / "ev_prec" / "model.pt")
+    cfg = RunConfig(task="finetune", name="ev_prec", model="meter", variant="xxs", dataset="nyu", train_list="pairs.txt",
+                    image_size=[128, 192], device="cpu", precision="fp32")
+    T.evaluate_run(cfg, "pairs.txt")
+    assert seen["p"] == "fp32"
+    T.evaluate_run(RunConfig(**{**cfg.__dict__, "precision": "auto"}), "pairs.txt")
+    assert seen["p"] == "fp16-mixed"
+
+
+def test_public_range_flexdepth_kitti_is_100():
+    from training.trainer import PUBLIC_RANGE
+    assert PUBLIC_RANGE[("flexdepth", "kitti")] == 100.0 and ("flexdepth", "nyu") not in PUBLIC_RANGE
+
+
+def test_missing_rect_png_is_an_error_once_the_cache_is_in_use(tmp_path):
+    from data.datasets import ImageList, frame_path
+    raw = "nyu/raw/kitchen_0001/r-1.ppm"
+    (tmp_path / "nyu/raw/kitchen_0001").mkdir(parents=True)
+    (tmp_path / "list.txt").write_text(raw + "\n")
+    assert frame_path(tmp_path, raw, "nyu") == tmp_path / raw          # no cache at all: raw frame
+    (tmp_path / "nyu/rect").mkdir()
+    with pytest.raises(FileNotFoundError, match="make-png"):
+        frame_path(tmp_path, raw, "nyu")
+    with pytest.raises(FileNotFoundError, match="1/1 frames"):
+        ImageList(tmp_path / "list.txt", tmp_path, (96, 128), dataset="nyu")
+    ImageList(tmp_path / "list.txt", tmp_path, (96, 128))               # dataset-less: untouched
+
+
+def test_lejepa_arm_recalibrates_bn_only_with_bn_lists(joint_roots, capsys):
+    data, runs = joint_roots
+    enc = runs / "enc.pt"
+    runs.mkdir(parents=True, exist_ok=True)
+    torch.save(build_model("meter", "xxs").encoder.state_dict(), enc)
+    common = dict(task="finetune", model="meter", variant="xxs", dataset="nyu", train_list="pairs.txt", init="lejepa",
+                  encoder_ckpt=str(enc), bn_image_size=[128, 128], bn_recal_batches=2, epochs=1, warmup_epochs=1,
+                  image_size=[128, 192], batch_size=2, num_workers=0, max_steps_per_epoch=1, device="cpu")
+    Trainer(RunConfig(name="lj_bn", bn_lists={"nyu": "frames.txt", "kitti": "kitti_frames.txt"}, **common))
+    assert "re-estimated on 2 batches" in capsys.readouterr().out
+    Trainer(RunConfig(name="lj_nobn", **common))
+    assert "re-estimated" not in capsys.readouterr().out

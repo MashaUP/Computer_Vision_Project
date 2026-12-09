@@ -1,6 +1,6 @@
 """Train FlexDepth on NYU Depth V2 raw with the ORIGINAL FlexDepth trainer (step 1 of the protocol).
 
-    python scripts/train_flexdepth_nyu.py --make-png [--workers 6]     # once, before training: rectified PNG cache
+    python scripts/train_flexdepth_nyu.py --make-png [--workers 6] [--list splits/nyu_raw_frames_stride10.txt]   # once, before training: rectified PNG cache
     python scripts/train_flexdepth_nyu.py --name flexdepth_n_nyu [--scale n] [--seed 0] [-- <extra flexdepth options>]
 
 FlexDepth is self-supervised (Monodepth2 photometric loss on (previous, target, next) frames, two stages);
@@ -207,6 +207,9 @@ def main(argv=None) -> int:
     ap.add_argument("--name", help="run name (required for training): outputs go to <LG_RUNS_ROOT>/<name>/mono_model/")
     ap.add_argument("--make-png", action="store_true", help="write the rectified PNG cache of the train/val lists, then exit")
     ap.add_argument("--workers", type=int, default=6, help="--make-png processes")
+    ap.add_argument("--list", action="append", default=None, metavar="LIST",
+                    help="--make-png: list(s) to cover instead of the train/val triplets, relative to the data root "
+                         "(e.g. splits/nyu_raw_frames_stride10.txt, read by the LeJEPA pre-training); repeatable")
     ap.add_argument("--scale", default="n", choices=["n", "s", "m", "l", "x"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--train-list", default=None, help="default <data root>/splits/nyu_raw_triplets_train.txt")
@@ -219,7 +222,8 @@ def main(argv=None) -> int:
     train_list = args.train_list or splits / "nyu_raw_triplets_train.txt"
     val_list = args.val_list or splits / "nyu_raw_triplets_val.txt"
     if args.make_png:
-        make_png([train_list, val_list], paths.data_root(), args.workers)
+        lists = [paths.data_root() / p for p in args.list] if args.list else [train_list, val_list]
+        make_png(lists, paths.data_root(), args.workers)
         return 0
     if not args.name:
         ap.error("--name is required for training")

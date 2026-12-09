@@ -99,3 +99,9 @@ scripts/alcor/run.sh cpu eval_bore_kitti python3 main.py eval-public --model bor
 scripts/alcor/run.sh cpu eval_zip_nyu    python3 main.py eval-public --model zipdepth  --dataset nyu   --weights sota/zipdepth/checkpoints/zipdepth_base.pth --test-list splits/nyu_labeled_test.txt --image-size 384 512  --device cpu --out /work/runs/eval_public/zipdepth_nyu.json
 scripts/alcor/run.sh cpu eval_zip_kitti  python3 main.py eval-public --model zipdepth  --dataset kitti --weights sota/zipdepth/checkpoints/zipdepth_base.pth --test-list splits/kitti_eigen_test.txt --image-size 384 1280 --device cpu --out /work/runs/eval_public/zipdepth_kitti.json
 ```
+
+> **To regenerate (9/12):** the FlexDepth-Nano KITTI numbers predate a fix in `evaluate_public`. The released weights were
+> trained with a disparity range of 0.1-100 m and `evaluate_depth.py` converts with 100 m before capping at 80 m; our
+> evaluation converted with 80 m (far pixels off by up to ~11%). `training.trainer.PUBLIC_RANGE` now uses 100 m. Re-run
+> `eval-public --model flexdepth --dataset kitti` on the lab and `scripts/summarize_eval_public.py`. NYU and the other
+> models are not affected.
