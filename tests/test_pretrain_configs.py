@@ -34,7 +34,7 @@ def test_pretrain_config_resolves(model, variant):
         assert cfg.grad_clip == r.grad_clip == 0 and r.sched_interval == "step"
         assert r.weight_decay == (5e-2 if model == "bore" else 5e-4)
     else:
-        assert cfg.grad_clip == 1.0 and r.grad_clip is None and r.sched_interval == "epoch"
+        assert cfg.grad_clip == 0 and r.grad_clip is None and r.sched_interval == "epoch"
 
 
 def test_pretrain_configs_differ_only_where_they_must():

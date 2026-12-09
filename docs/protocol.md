@@ -98,8 +98,9 @@ Declared differences from the official recipe (kept on purpose, to state in the 
 4. **Batch size and epochs** set by the lab budget: batch 64 (half NYU, half KITTI), 50 epochs (the official runs use
    batch 512 and 100-400 epochs).
 
-**dense** is the METER recipe and is not changed: schedule stepped once per epoch, gradient clipping 1.0 (trainer
-default), lambda 0.02, lr 5e-3, weight decay 5e-2, 2 x 256 px + 6 x 128 px views, projector 256-512-64 per token.
+**dense** is the METER recipe and is not changed: schedule stepped once per epoch, no gradient clipping (as the
+phase-1 dense checkpoints, read on 9/12: Lightning `Trainer` without `gradient_clip_val`; the runs started before
+used 1.0), lambda 0.02, lr 5e-3, weight decay 5e-2, 2 x 256 px + 6 x 128 px views, projector 256-512-64 per token.
 
 **Limitation (not corrected): projector size.** The classic projector (official MLP on the pooled map) has 23-26
 times the parameters of the dense one (per-token MLP of METER), as many as the encoder itself, measured on 9/12:

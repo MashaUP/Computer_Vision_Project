@@ -1,5 +1,5 @@
 # Protocol pre-training: LeJEPA dense (METER recipe, configs/lejepa/dense.yaml) on the FlexDepth-Nano encoder,
-# NYU raw + KITTI raw together. Schedule once per epoch, gradient clipping 1.0, as the dense runs so far.
+# NYU raw + KITTI raw together. Schedule once per epoch, no gradient clipping, as the phase-1 dense checkpoints (9/12).
 # Every batch is half NYU, half KITTI (BalancedEpochSampler); KITTI frames get a random 4:3 crop, then every
 # frame is resized to image_size. The six pre-training configs differ only in name, model, variant, recipe
 # and grad_clip (tests/test_pretrain_configs.py). Paths are relative to the data root.
@@ -15,6 +15,6 @@ train_lists:
   kitti: splits/kitti_raw_frames.txt
 image_size: [288, 384]      # 4:3, as the NYU frames
 batch_size: 64              # even: half NYU, half KITTI
-grad_clip: 1.0              # trainer default, kept for dense (only the classic recipe forbids clipping)
+grad_clip: 0.0              # phase-1 dense checkpoints: Lightning Trainer without gradient_clip_val
 num_workers: 4
 seed: 0
