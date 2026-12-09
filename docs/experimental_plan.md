@@ -54,9 +54,16 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
   - [x] Same input for both: NYU frame resized as today (4:3, e.g. 288×384); KITTI random 4:3 crop (375×500) then the same resize; then the LeJEPA views (Depth Anything V2 recipe with a 4:3 crop)
   - [x] CPU tests (`tests/test_trainer.py`), and 2 joint pre-training steps on CPU for each encoder and variant on synthetic NYU-size / KITTI-size frames (29/11)
   - [ ] A few steps on CPU on the lab with the real lists (no booking), then the first real pre-training (time per epoch, batch size that fits in fp32)
+- [x] **LeJEPA classic aligned with the official recipe** (audit 8/12, corrections agreed with Claudio on 9/12; `docs/protocol.md`, *LeJEPA recipes*)
+  - [x] No gradient clipping (the recipe requires `grad_clip: 0` and the trainer refuses a classic run that clips)
+  - [x] Warm-up + cosine stepped every batch, down to lr / 1000 (`sched_interval: step`); dense keeps the per-epoch schedule of METER
+  - [x] Weight decay 5e-2 for BoRe-Depth (MPViT is a transformer), 5e-4 for the CNN encoders (`by_model` in the recipe)
+  - [x] Declared, not changed: 2 + 6 views on every encoder, warm-up 10 epochs, fp32 / fp16, batch and epochs; projector size (classic ~23-26× dense) as a limitation
+  - [x] Each pre-training stores its resolved recipe (`recipe.yaml`, checkpoint); a resume with a changed recipe is refused
+- [x] **The six run configs** `configs/runs/pretrain_<flexdepth|zipdepth|bore>_joint_<classic|dense>.yaml`, identical except name, model, variant, recipe and `grad_clip` (`tests/test_pretrain_configs.py`); 2 CPU steps each on synthetic NYU-size / KITTI-size frames (9/12)
 - [ ] **FlexDepth-Nano (YOLO11-N)**
-  - [ ] **LeJEPA classic** pre-training (pooled embedding)
-  - [ ] **LeJEPA dense** pre-training (4×4 grid)
+  - [ ] **LeJEPA classic** pre-training (pooled embedding): **to redo** with the corrected recipe (the run started on 1/12 clipped gradients and stepped the schedule per epoch)
+  - [ ] **LeJEPA dense** pre-training (4×4 grid): started on 1/12 (Luca, Tower GTX)
 - [ ] **ZipDepth-Base (QARep CNN)**
   - [ ] **LeJEPA classic** pre-training (pooled embedding)
   - [ ] **LeJEPA dense** pre-training (4×4 grid)

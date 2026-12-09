@@ -1,0 +1,21 @@
+# Protocol pre-training: LeJEPA classic on the FlexDepth-Nano encoder, NYU raw + KITTI raw together.
+# Recipe configs/lejepa/classic.yaml (official LeJEPA; differences in docs/protocol.md): no gradient
+# clipping (grad_clip: 0 is required), warm-up + cosine stepped every batch.
+# Every batch is half NYU, half KITTI (BalancedEpochSampler); KITTI frames get a random 4:3 crop, then every
+# frame is resized to image_size. The six pre-training configs differ only in name, model, variant, recipe
+# and grad_clip (tests/test_pretrain_configs.py). Paths are relative to the data root.
+#   scripts/alcor/run.sh <gpu> pretrain_flexdepth_joint_classic python3 main.py pretrain --config configs/runs/pretrain_flexdepth_joint_classic.yaml
+task: pretrain
+name: pretrain_flexdepth_joint_classic
+model: flexdepth
+variant: n
+dataset: joint
+recipe: classic
+train_lists:
+  nyu: splits/nyu_raw_frames_stride10.txt
+  kitti: splits/kitti_raw_frames.txt
+image_size: [288, 384]      # 4:3, as the NYU frames
+batch_size: 64              # even: half NYU, half KITTI
+grad_clip: 0.0              # required by the classic recipe (official: no clipping)
+num_workers: 4
+seed: 0

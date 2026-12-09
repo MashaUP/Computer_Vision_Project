@@ -53,7 +53,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         row = [f"{name:10s} encoder {enc_m:.2f}M decoder {dec_m:.2f}M"]
         for variant in ("classic", "dense"):
             sizes = {"global_size": 256, "local_size": 128} if name == "meter" else {}
-            crit = LeJEPALoss(model.deepest_channels(), load_recipe(variant, num_slices=args.slices, **sizes)).to(dev)
+            recipe = load_recipe(variant, model=name, num_slices=args.slices, **sizes)
+            crit = LeJEPALoss(model.deepest_channels(), recipe).to(dev)
             x = torch.rand(args.batch, 3, 256, 320, device=dev)
             t0 = time.time()
             with autocast(dev, precision):

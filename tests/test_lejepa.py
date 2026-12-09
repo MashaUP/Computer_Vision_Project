@@ -3,7 +3,7 @@ import torch
 
 from data.views import make_views
 from models.baselines import METER
-from training.lejepa import LeJEPALoss, lejepa_step, load_recipe
+from training.lejepa import CONFIG_DIR, LeJEPALoss, lejepa_step, load_recipe
 
 
 @pytest.mark.parametrize("variant", ["classic", "dense"])
@@ -44,3 +44,30 @@ def test_lejepa_step_on_meter(variant, images):
     out["loss"].backward()
     grads = [p.grad for p in model.encoder.parameters()]
     assert all(g is not None and torch.isfinite(g).all() for g in grads)
+
+
+def test_classic_recipe_matches_the_official_optimisation():
+    """Official LeJEPA (README, MINIMAL.md): no gradient clipping, schedule stepped every batch, final lr = lr / 1000,
+    weight decay 5e-4 for CNN encoders and 5e-2 for transformers (BoRe-Depth's encoder is MPViT)."""
+    r = load_recipe("classic")
+    assert (r.grad_clip, r.sched_interval, r.eta_min_ratio, r.lr) == (0.0, "step", 1e-3, 5e-4)
+    assert r.weight_decay == load_recipe("classic", model="flexdepth").weight_decay == 5e-4
+    assert load_recipe("classic", model="zipdepth").weight_decay == 5e-4
+    assert load_recipe("classic", model="bore").weight_decay == 5e-2
+    assert load_recipe("classic", model="bore", weight_decay=1e-3).weight_decay == 1e-3   # keyword overrides win
+    d = load_recipe("dense", model="bore")                    # METER recipe: unchanged, per-epoch schedule
+    assert (d.grad_clip, d.sched_interval, d.weight_decay) == (None, "epoch", 5e-2)
+
+
+def test_by_model_blocks_are_checked(tmp_path):
+    base = (CONFIG_DIR / "dense.yaml").read_text()
+    bad_model = tmp_path / "bad_model.yaml"
+    bad_model.write_text(base + "by_model:\n  flexdpeth: {lr: 1.0e-3}\n")
+    with pytest.raises(ValueError, match="flexdpeth"):
+        load_recipe(str(bad_model), model="flexdepth")
+    bad_key = tmp_path / "bad_key.yaml"
+    bad_key.write_text(base + "by_model:\n  bore: {weight_decy: 1.0e-3}\n")
+    with pytest.raises(ValueError, match="weight_decy"):
+        load_recipe(str(bad_key), model="flexdepth")          # a typo is caught even for another model
+    with pytest.raises(ValueError, match="sched_interval"):
+        load_recipe("dense", sched_interval="batch")

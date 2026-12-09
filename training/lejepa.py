@@ -14,7 +14,10 @@ library (galilai-group/lejepa @ c293d29). ``loss = lambd * SIGReg + (1 - lambd) 
 
 Recipes are in ``configs/lejepa/``. ``classic`` and ``dense`` are the protocol recipes;
 ``classic_phase1`` and ``dense_phase1`` reproduce the course-project code exactly
-(``scripts/verify_phase1_equivalence.py``).
+(``scripts/verify_phase1_equivalence.py``). A recipe may adapt values per dataset (``by_dataset``)
+and per encoder (``by_model``, e.g. the transformer weight decay of BoRe-Depth in ``classic``), and fixes
+the optimisation the trainer applies: ``sched_interval`` (warm-up + cosine advanced every batch, as the
+official LeJEPA code, or once per epoch, as METER) and, when set, ``grad_clip`` (classic: 0, no clipping).
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ from lejepa.multivariate import SlicingUnivariateTest
 from lejepa.univariate import EppsPulley
 
 from data.views import make_views
+from models.baselines import MODEL_NAMES
 from models.lejepa_heads import ClassicProjector, DenseProjector
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "configs" / "lejepa"
@@ -63,28 +67,44 @@ class Recipe:
     epochs: int = 50
     warmup_epochs: int = 10
     eta_min_ratio: float = 1e-3        # cosine floor = lr * eta_min_ratio
+    sched_interval: str = "epoch"      # "step": warm-up + cosine advanced every batch (official LeJEPA); "epoch": once per epoch
+    grad_clip: float | None = None     # pre-training: the run's grad_clip must equal this (classic: 0 = none); None = run's choice
 
     def __post_init__(self):
         checks = {"variant": ("classic", "dense"), "proj_norm": ("batchnorm", "layernorm"),
                   "centre": ("global", "all"), "sigreg_input": ("per_view", "flat"),
-                  "encode_views": ("by_size", "per_view")}
+                  "encode_views": ("by_size", "per_view"), "sched_interval": ("step", "epoch")}
         for k, allowed in checks.items():
             if getattr(self, k) not in allowed:
                 raise ValueError(f"{k} must be one of {allowed}, got {getattr(self, k)!r}")
 
 
-def load_recipe(name_or_path: str, dataset: str | None = None, **overrides) -> Recipe:
-    """Load ``configs/lejepa/<name>.yaml`` (or a path); apply its ``by_dataset[dataset]`` block,
-    then keyword overrides."""
+def load_recipe(name_or_path: str, dataset: str | None = None, model: str | None = None, **overrides) -> Recipe:
+    """Load ``configs/lejepa/<name>.yaml`` (or a path); apply its ``by_dataset[dataset]`` block, then its
+    ``by_model[model]`` block, then keyword overrides. Unknown keys and unknown model names are errors."""
     path = Path(name_or_path)
     if not path.suffix:
         path = CONFIG_DIR / f"{name_or_path}.yaml"
     cfg = yaml.safe_load(path.read_text())
     by_dataset = cfg.pop("by_dataset", {}) or {}
+    by_model = cfg.pop("by_model", {}) or {}
+    bad_models = set(by_model) - set(MODEL_NAMES)
+    if bad_models:
+        raise ValueError(f"by_model in {path}: unknown models {sorted(bad_models)} (expected {list(MODEL_NAMES)})")
+    names = {f.name for f in fields(Recipe)}
+    for kind, blocks in (("by_dataset", by_dataset), ("by_model", by_model)):
+        for key, block in blocks.items():           # checked even when this dataset / model is not the one asked
+            if not isinstance(block or {}, dict):
+                raise ValueError(f"{kind}.{key} in {path} must be a mapping of recipe keys, got {block!r}")
+            unknown = set(block or {}) - names
+            if unknown:
+                raise ValueError(f"unknown recipe keys in {path} ({kind}.{key}): {sorted(unknown)}")
     if dataset is not None:
-        cfg.update(by_dataset.get(dataset, {}))
+        cfg.update(by_dataset.get(dataset) or {})
+    if model is not None:
+        cfg.update(by_model.get(model) or {})
     cfg.update(overrides)
-    unknown = set(cfg) - {f.name for f in fields(Recipe)}
+    unknown = set(cfg) - names
     if unknown:
         raise ValueError(f"unknown recipe keys in {path}: {sorted(unknown)}")
     return Recipe(**cfg)
