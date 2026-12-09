@@ -13,7 +13,7 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - `python -m pytest -q` (CPU only, ~3 min)
 - `python main.py check [--device cuda|mps] [--models ...]`: smoke test of encoders + both LeJEPA recipes
 - `python main.py pretrain|finetune|evaluate --config configs/runs/<file>.yaml --set key=value`
-  (joint NYU + KITTI pre-training: `dataset: joint` + `train_lists`, see `configs/runs/example_pretrain_joint.yaml`)
+  (the six protocol pre-trainings: `configs/runs/pretrain_<flexdepth|zipdepth|bore>_joint_<classic|dense>.yaml`)
 - `python main.py eval-public --model flexdepth|zipdepth|bore --dataset nyu|kitti --weights <path> --test-list splits/nyu_labeled_test.txt`
 - FlexDepth on NYU (original trainer, needs CUDA + `pip install '.[flexdepth-train]'`):
   `python scripts/train_flexdepth_nyu.py --name flexdepth_n_nyu [-- <extra FlexDepth options>]`
@@ -23,7 +23,13 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 ## Hard rules
 - `sota/` is pinned third-party code: NEVER modify it. Adapt in `models/baselines.py` or the callers of `sota/loader.py`.
 - `models/meter.py` is METER from phase 1: do not change it without asking.
-- Precision: fp32 on the lab GPUs (Pascal) and in every test; fp16 autocast only on newer GPUs (`utils/device.py`). Never bf16 (SIGReg diverges).
+- Precision: fp32 on Pascal (Tower GTX) and in every test; fp16 autocast on Volta and newer (Tower Titan, RTX 5070;
+  `utils/device.py`). Never bf16 (SIGReg diverges).
+- LeJEPA recipes (9/12, agreed with Claudio): `classic` = official recipe (no gradient clipping, so the run config must
+  say `grad_clip: 0`; warm-up + cosine stepped every batch; weight decay 5e-2 for BoRe via `by_model`), with the
+  2 + 6 views kept on every encoder and the other differences declared in `docs/protocol.md` (*LeJEPA recipes*);
+  `dense` = METER recipe, unchanged. Do not edit `configs/lejepa/classic.yaml` or `dense.yaml` without asking:
+  every pre-training stores its resolved recipe and a resume with a changed one is refused.
 - Step-3 loss (decided 28/11): the original loss where the model has one. `loss: photometric` for FlexDepth and
   BoRe-Depth, `loss: zipdepth` for ZipDepth (`ZipDepthLoss` on Depth Anything V2 Large pseudo-depth, as in its
   original distillation). `loss: silog` (ground truth) is only a reference. The trainer refuses `zipdepth` on other models.
@@ -37,13 +43,17 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   `python -m data.download.nyu triplets` writes `nyu_raw_val_scenes.txt` and the train/val frame triplets.
 
 ## Conventions
-- Run configs: YAML in `configs/runs/`. LeJEPA recipes: `configs/lejepa/`. Unknown keys are an error in both
-  (`RunConfig`, recipes); resume refuses a config that differs from the stored one.
+- Run configs: YAML in `configs/runs/`. LeJEPA recipes: `configs/lejepa/` (per-dataset `by_dataset` and per-encoder
+  `by_model` blocks). Unknown keys are an error in both (`RunConfig`, recipes); resume refuses a config that differs
+  from the stored one, and a pre-training resume refuses a recipe that differs from its `recipe.yaml`.
 - Data, runs and caches stay outside the repo: `LG_DATA_ROOT`, `LG_RUNS_ROOT`, `LG_CACHE_ROOT`.
 - `to_depth` uses min depth 0.1 m (Monodepth2 convention); `MIN_DEPTH=1e-3` is only for metrics and clamping.
 - Tests must run on CPU; add a test for any risky logic.
 
-## Status (28/11)
+## Status (9/12)
+- LeJEPA classic aligned with the official code (9/12): no clipping, per-step schedule, BoRe weight decay 5e-2,
+  recipe stored per run; the six pre-training configs in `configs/runs/` ran 2 CPU steps each on synthetic
+  NYU-size / KITTI-size frames. The FlexDepth classic run started on 1/12 predates this and is redone.
 - Split lists live in the data root (`<LG_DATA_ROOT>/splits/`, `/work/data/splits/` in the container), not in the repo;
   `--list splits/...` is resolved against the data root.
 - FlexDepth-Nano retrained on NYU with `train_flexdepth_nyu.py` on the lab (50 epochs, `weights/flexdepth_n_nyu/`).
@@ -62,22 +72,30 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   path of the train lists.
 - NYU: 24,863 train triplets (the `.bak` lists from before the `ppm_ok` fix were removed on 29/11).
 
-## Lab right now (1/12)
-- **Data on the SSD**: `/mnt/hhd3/masciarelli/data` is a symlink to `/mnt/ssd2/masciarelli/data` (88 GB: every file
-  named in the split lists + labeled, rect, KITTI depth, pseudo-depth); the full original is in `data_hdd/`
-  (`docs/alcor.md`). A new list naming other files needs them copied to the SSD first.
-- Running on 1/12 (Luca): `pretrain_flexdepth_joint_dense` and `pretrain_flexdepth_joint_classic`, started before
-  the switch, so they still read `data_hdd/`: keep it until they finish (a resume reads the SSD, same paths).
-- GPU 1 reports `ERR!` on fan / power and 100% utilisation with no process: avoid it (to report to the GPU admins).
-- GPU 0 (1080, 8 GB) is free. Test-set evaluations and list generation run on CPU (`run.sh cpu ...`), no booking.
+## Lab right now (9/12)
+- **Two machines** (`docs/alcor.md`), each with its own folder:
+  - **Tower GTX** (`alcor-gtx`): `/mnt/hdd2/masciarelli`; 1080 / 1080 Ti in fp32, 15 GB of RAM. Data on the SSD:
+    `/mnt/hdd2/masciarelli/data` is a symlink to `/mnt/ssd2/masciarelli/data` (88 GB: every file named in the split
+    lists + labeled, rect, KITTI depth, pseudo-depth), the full original in `data_hdd/`; a new list naming other
+    files needs them copied to the SSD first. GPU 1 reports `ERR!` on fan / power and 100% utilisation with no
+    process: avoid it (to report to the GPU admins). Since 3/12 `run.sh` defaults to the Titan folder, so on the GTX:
+    `BASE=/mnt/hdd2/$USER scripts/alcor/run.sh ...`.
+  - **Tower Titan** (since 2/12): 4x TITAN V (12 GB, fp16 autocast), 125 GB of RAM, hard disks only;
+    `/mnt/hhd3/masciarelli`, the default `BASE` of `run.sh`.
+- Started on 1/12 on the GTX (Luca): `pretrain_flexdepth_joint_dense` (dense recipe unchanged: it finishes or resumes
+  as it is; it reads `data_hdd/`, keep it until the run ends) and `pretrain_flexdepth_joint_classic`, to **redo**
+  with the corrected classic recipe: stop it if it still runs, move its run directory away
+  (e.g. `mv runs/pretrain_flexdepth_joint_classic runs/old_pretrain_flexdepth_joint_classic`), then launch
+  `configs/runs/pretrain_flexdepth_joint_classic.yaml` (resuming the old directory is refused: its config clips).
+- Test-set evaluations and list generation run on CPU (`run.sh cpu ...`), no booking.
 - On the lab the repository is only updated with `git pull` (no edits there); outputs go to
   `runs/` and `cache/`, and results reach `results/` through a PR.
 
 ## Next steps
-1. Joint pre-training data: **done** (29/11, `dataset: joint`, `JointFrames` + `BalancedEpochSampler`), CPU tests
-   pass and 2 steps run for every encoder and variant on synthetic frames. Next: a few steps on CPU on the lab with
-   the real lists (no booking), e.g. `--set max_steps_per_epoch=2 epochs=1 batch_size=4 device=cpu`.
-2. First real pre-training on the lab (GPU booked): batch size that fits in fp32, time per epoch, then the
+1. Pre-trainings with the six configs (one job per booked GPU): redo FlexDepth classic (see above), then ZipDepth and
+   BoRe, classic and dense. A few steps on CPU on the lab with the real lists first if a config is new there
+   (no booking): `--set max_steps_per_epoch=2 epochs=1 batch_size=4 device=cpu name=<test name>`.
+2. From the first real runs: batch size that fits (fp32 on the GTX, fp16 on the Titan), time per epoch, then the
    GPU-credit plan for the 6 pre-trainings + 36 fine-tunings (18 frozen + 18 unfrozen).
 3. Random arm BatchNorm frames: **decided** (29/11): the joint pre-training frames (`bn_lists`, `bn_image_size`
    in the fine-tuning config), on both NYU and KITTI fine-tuning.

@@ -71,7 +71,8 @@ def test_pretrain_resume_and_finetune(roots):
 @pytest.mark.parametrize("recipe", ["classic", "classic_phase1", "dense_phase1"])
 def test_pretrain_recipes_run(roots, recipe):
     model = "flexdepth" if recipe == "classic" else "meter"      # METER needs view sizes divisible by 32
-    cfg = _pretrain_cfg(name=f"pre_{recipe}", recipe=recipe, model=model, variant=None, epochs=1)
+    clip = {"grad_clip": 0.0} if recipe == "classic" else {}     # the classic recipe forbids clipping
+    cfg = _pretrain_cfg(name=f"pre_{recipe}", recipe=recipe, model=model, variant=None, epochs=1, **clip)
     try:
         Trainer(cfg).fit()
     except Exception as e:  # noqa: BLE001
@@ -299,3 +300,103 @@ def test_finetune_frozen_or_unfrozen_encoder(roots, freeze):
     tr.fit()
     changed = any(not torch.equal(before[k], v) for k, v in tr.model.encoder.state_dict().items())
     assert changed != freeze                                                 # weights and BatchNorm stats
+
+
+# ---------------------------------------------------------------- classic recipe aligned with the official LeJEPA code
+from pathlib import Path                                            # noqa: E402
+
+import yaml                                                         # noqa: E402
+
+from training.lejepa import CONFIG_DIR                              # noqa: E402
+
+
+def _recipe_file(tmp_path, base, name=None, **changes):
+    """A recipe derived from configs/lejepa/<base>.yaml, with METER-friendly view sizes and few slices (fast on CPU)."""
+    r = yaml.safe_load((CONFIG_DIR / f"{base}.yaml").read_text())
+    r.update(global_size=128, local_size=64, num_slices=32, **changes)
+    path = tmp_path / f"{name or base}.yaml"
+    path.write_text(yaml.safe_dump(r))
+    return str(path)
+
+
+def _record_lrs(tr, stop_after=None):
+    """Wrap the loss to record the lr of every step; optionally interrupt the run after ``stop_after`` steps."""
+    lrs, orig = [], tr._loss
+
+    def wrapped(batch):
+        if stop_after is not None and len(lrs) == stop_after:
+            raise KeyboardInterrupt
+        lrs.append(tr.opt.param_groups[0]["lr"])
+        return orig(batch)
+
+    tr._loss = wrapped
+    return lrs
+
+
+def test_classic_schedule_steps_every_batch_dense_every_epoch(roots, tmp_path):
+    # 2 epochs x 2 batches, warm-up 1 epoch: LinearLR from lr / 100, then cosine down to lr / 1000
+    tr = Trainer(_pretrain_cfg(name="sched_classic", recipe=_recipe_file(tmp_path, "classic"), grad_clip=0.0))
+    assert tr.sched_per_step and tr.bpe == 2
+    lrs = _record_lrs(tr)
+    tr.fit()
+    lr = 5e-4
+    assert lrs == pytest.approx([lr / 100, 0.505 * lr, lr, (lr + lr / 1000) / 2])
+    tr = Trainer(_pretrain_cfg(name="sched_dense", recipe=_recipe_file(tmp_path, "dense")))
+    assert not tr.sched_per_step
+    lrs = _record_lrs(tr)
+    tr.fit()
+    lr = 5e-3
+    assert lrs == pytest.approx([lr / 100, lr / 100, lr, lr])           # METER: once per epoch, as before
+
+
+def test_classic_schedule_survives_a_mid_epoch_resume(roots, tmp_path):
+    recipe = _recipe_file(tmp_path, "classic")
+    whole = Trainer(_pretrain_cfg(name="whole", recipe=recipe, grad_clip=0.0))
+    expected = _record_lrs(whole)
+    whole.fit()
+    cfg = _pretrain_cfg(name="cut", recipe=recipe, grad_clip=0.0, ckpt_minutes=0)   # checkpoint after every step
+    tr = Trainer(cfg)
+    before = _record_lrs(tr, stop_after=3)
+    with pytest.raises(KeyboardInterrupt):
+        tr.fit()
+    tr2 = Trainer(cfg)
+    assert (tr2.epoch, tr2.batch_in_epoch, tr2.step) == (1, 1, 3)
+    after = _record_lrs(tr2)
+    tr2.fit()
+    assert len(expected) == 4 and before + after == pytest.approx(expected)
+
+
+def test_classic_refuses_clipping_and_the_trainer_applies_by_model(roots, tmp_path):
+    classic = _recipe_file(tmp_path, "classic")
+    with pytest.raises(ValueError, match="grad_clip: 0"):
+        Trainer(_pretrain_cfg(name="clip", recipe=classic))              # run default: grad_clip 1.0
+    with pytest.raises(ValueError, match="scheduler must be cosine"):
+        Trainer(_pretrain_cfg(name="steplr", recipe=classic, grad_clip=0.0, scheduler="step"))
+    per_model = _recipe_file(tmp_path, "dense", name="per_model", by_model={"meter": {"weight_decay": 0.123}})
+    tr = Trainer(_pretrain_cfg(name="wd", recipe=per_model))
+    assert tr.recipe.weight_decay == tr.opt.param_groups[0]["weight_decay"] == 0.123
+
+
+def test_resume_refuses_a_changed_recipe_and_accepts_an_older_checkpoint(roots, tmp_path, capsys):
+    _, runs = roots
+    recipe = _recipe_file(tmp_path, "dense")
+    cfg = _pretrain_cfg(name="rec", recipe=recipe)
+    first = Trainer(cfg)
+    first.epochs = 1
+    first.fit()
+    stored = yaml.safe_load((runs / "rec/recipe.yaml").read_text())
+    assert (stored["lambd"], stored["num_slices"], stored["sched_interval"]) == (0.02, 32, "epoch")
+    r = yaml.safe_load(Path(recipe).read_text())
+    Path(recipe).write_text(yaml.safe_dump({**r, "lambd": 0.05}))      # same run config, edited recipe file
+    with pytest.raises(ValueError, match="lambd"):
+        Trainer(cfg)
+    Path(recipe).write_text(yaml.safe_dump(r))
+    ckpt = runs / "rec/last.ckpt"                                     # a checkpoint written before recipes were stored
+    s = torch.load(ckpt, weights_only=False)
+    del s["recipe"]
+    torch.save(s, ckpt)
+    (runs / "rec/recipe.yaml").unlink()
+    tr = Trainer(cfg)
+    assert "no stored recipe" in capsys.readouterr().out and (runs / "rec/recipe.yaml").exists()
+    tr.fit()
+    assert torch.load(ckpt, weights_only=False)["recipe"]["lambd"] == 0.02

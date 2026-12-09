@@ -11,7 +11,7 @@ It continues Project 7 of the Computer Vision course ("Lean Geometry: Boosting M
 ## Protocol in one paragraph
 For every model: (1) the public weights are evaluated on the NYU and KITTI test sets as they are
 (FlexDepth on NYU is retrained by us); (2) the encoder is pre-trained once with LeJEPA in two variants,
-**classic** (official recipe) and **dense** (METER recipe), on unlabelled NYU raw and KITTI raw frames
+**classic** (official recipe, differences declared in the protocol) and **dense** (METER recipe), on unlabelled NYU raw and KITTI raw frames
 together, with balanced batches and the test scenes excluded; (3) the encoder is **frozen** and only the
 decoder is trained, separately on NYU and on KITTI, with the same procedure for three initialisations
 (random, LeJEPA classic, LeJEPA dense), 1 seed for now; an ablation repeats it with the encoder unfrozen
@@ -61,18 +61,19 @@ Detailed checklist: [`docs/experimental_plan.md`](docs/experimental_plan.md).
 | KITTI preparation (`data/download/download_kitti.py --make_splits`) | done on the lab (28/11): 27,154 train triplets, 652 Eigen test pairs, leak-checked |
 | Depth Anything V2 pseudo-depth for ZipDepth (`scripts/make_pseudo_depth.py`) | done: NYU (28/11, 24,863 frames, 3.2 h on a 1080 Ti), KITTI (29/11, 27,154 frames, 13.1 h) |
 | Joint balanced NYU + KITTI data for LeJEPA pre-training (`dataset: joint`) | done (29/11), CPU-tested |
-| LeJEPA pre-trainings (6, NYU + KITTI together), decoder trainings (18 frozen + 18 unfrozen ablation), 1 seed | after the joint data |
+| LeJEPA classic aligned with the official code (no gradient clipping, per-step schedule, BoRe weight decay 5e-2), six pre-training configs (`configs/runs/pretrain_*_joint_*.yaml`) | done (9/12), CPU-tested |
+| LeJEPA pre-trainings (6, NYU + KITTI together), decoder trainings (18 frozen + 18 unfrozen ablation), 1 seed | in progress: FlexDepth dense started (1/12), FlexDepth classic to redo with the corrected recipe |
 | Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) | later |
 | NYU raw depth alignment | next |
 
 ## Running
 ```bash
-python main.py pretrain --config configs/runs/example_pretrain.yaml          # LeJEPA classic | dense
+python main.py pretrain --config configs/runs/pretrain_flexdepth_joint_classic.yaml   # one of the six pre-trainings
 python main.py finetune --config configs/runs/example_finetune.yaml          # frozen encoder, decoder only
 python main.py evaluate --config configs/runs/example_finetune.yaml --test-list splits/nyu_labeled_test.txt
 ```
-Every run writes to `<runs root>/<name>/` (`config.yaml`, `metrics.csv`, `last.ckpt`) and resumes
-by itself when the same command is run again.
+Every run writes to `<runs root>/<name>/` (`config.yaml`, `metrics.csv`, `last.ckpt`; `recipe.yaml` for a pre-training)
+and resumes by itself when the same command is run again.
 
 ## Phase 1 (course project)
 The exam version (two METER setups, "classic" at the root and "experimental" dense, with notebooks,

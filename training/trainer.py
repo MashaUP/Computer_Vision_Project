@@ -11,15 +11,21 @@
   on Depth Anything V2 pseudo-depth, as in its original training); ``silog`` (ground truth) is a reference.
 
 Common to both: seeding, automatic precision (fp32 on Pascal, fp16 autocast otherwise, never
-bf16), AdamW, per-epoch linear warm-up + cosine schedule (as in phase 1), gradient clipping,
-CSV logging, and **checkpoint + automatic resume**: ``last.ckpt`` is written atomically at the end
+bf16), AdamW, linear warm-up + cosine schedule, gradient clipping, CSV logging, and
+**checkpoint + automatic resume**: ``last.ckpt`` is written atomically at the end
 of every epoch and every ``ckpt_minutes``; re-running the same command continues from it (lab
 machines restart every three months). The sample order is the same as without the interruption; the
 random augmentation after a mid-epoch resume is not. A resume with a different configuration (other
-than ``device``, ``num_workers``, ``log_every``, ``ckpt_minutes``) is refused.
+than ``device``, ``num_workers``, ``log_every``, ``ckpt_minutes``) is refused, and so is a pre-training resume
+whose recipe (as resolved from ``configs/lejepa/``) changed.
 
-Run directory: ``<runs root>/<name>/`` with ``config.yaml``, ``metrics.csv``, ``last.ckpt``, and for fine-tuning
-``model_epoch<NNN>.pt`` after every epoch (1-based) besides the final ``model.pt``.
+Pre-training takes its schedule from the recipe: warm-up + cosine advanced every batch (``sched_interval: step``,
+the official LeJEPA code, recipe ``classic``) or once per epoch (``epoch``, METER and phase 1, recipe ``dense``).
+A recipe with ``grad_clip`` set requires that value in the run config (``classic``: 0, no clipping).
+
+Run directory: ``<runs root>/<name>/`` with ``config.yaml``, ``metrics.csv``, ``last.ckpt``, for pre-training
+``recipe.yaml`` (the resolved recipe), and for fine-tuning ``model_epoch<NNN>.pt`` after every epoch (1-based)
+besides the final ``model.pt``.
 """
 from __future__ import annotations
 
@@ -87,7 +93,7 @@ class RunConfig:
     weight_decay: float | None = None
     warmup_epochs: int | None = None
     eta_min_ratio: float | None = None
-    grad_clip: float = 1.0                 # 0 = no clipping (FlexDepth original: 10)
+    grad_clip: float = 1.0                 # 0 = no clipping (FlexDepth original: 10; LeJEPA classic recipe: must be 0)
     optimizer: str = "adamw"               # adamw | nadam (FlexDepth original; weight_decay then defaults to 0)
     scheduler: str = "cosine"              # cosine (linear warm-up + cosine) | step (StepLR, no warm-up: FlexDepth original)
                                            # | onecycle (OneCycleLR stepped every batch, ZipDepth original: pct 0.05, div 25 / 1000)
@@ -265,11 +271,14 @@ class Trainer:
             self._setup_finetune()
         else:
             raise ValueError(f"unknown task {cfg.task!r}")
-        self.opt = self._optimizer(self.params)
-        self.sched = self._scheduler(self.opt)
-        self.scaler = torch.amp.GradScaler("cuda", enabled=self.precision == "fp16-mixed")
+        # the sampler comes first: a per-step schedule needs the number of batches per epoch
         self.sampler = (BalancedEpochSampler(self.train_set.sizes, cfg.batch_size, cfg.seed)
                         if isinstance(self.train_set, JointFrames) else EpochSampler(len(self.train_set), cfg.seed))
+        self.bpe = self._batches_per_epoch()
+        self.opt = self._optimizer(self.params)
+        self.sched = self._scheduler(self.opt)
+        self.sched_per_step = cfg.scheduler == "onecycle" or (cfg.task == "pretrain" and self.recipe.sched_interval == "step")
+        self.scaler = torch.amp.GradScaler("cuda", enabled=self.precision == "fp16-mixed")
         self.epoch, self.batch_in_epoch, self.step = 0, 0, 0
         self.sums, self.n = {}, 0      # running train means of the current epoch
         self.last_ckpt = self.dir / "last.ckpt"
@@ -277,6 +286,8 @@ class Trainer:
             self._resume()
         else:
             (self.dir / "config.yaml").write_text(yaml.safe_dump(dataclasses.asdict(cfg), sort_keys=False))
+            if cfg.task == "pretrain":
+                self._write_recipe()
 
     # ------------------------------------------------------------------ setup
     def _optimizer(self, params):
@@ -285,8 +296,19 @@ class Trainer:
             raise ValueError(f"optimizer must be adamw or nadam, got {self.cfg.optimizer!r}")
         return cls(params, lr=self.lr, weight_decay=self.wd)
 
+    def _batches_per_epoch(self) -> int:
+        """Batches of a full epoch as :meth:`fit` runs them (the loader drops the last incomplete batch)."""
+        n = self.sampler.epoch_len // self.cfg.batch_size
+        if self.cfg.max_steps_per_epoch:
+            n = min(n, self.cfg.max_steps_per_epoch)
+        if n < 1:
+            raise ValueError(f"{self.sampler.epoch_len} samples per epoch give no full batch of {self.cfg.batch_size}")
+        return n
+
     def _scheduler(self, opt):
         if self.cfg.scheduler == "step":
+            if self.cfg.task == "pretrain":
+                raise ValueError("pre-training uses the recipe's linear warm-up + cosine: scheduler must be cosine")
             return torch.optim.lr_scheduler.StepLR(opt, self.cfg.scheduler_step_size, self.cfg.scheduler_gamma)
         if self.cfg.scheduler == "onecycle":    # ZipDepth scripts/train.py: per-step OneCycleLR, max_lr = lr
             if self.cfg.task != "finetune" or self.cfg.stage2_epochs:
@@ -298,6 +320,9 @@ class Trainer:
                                                        anneal_strategy="cos", div_factor=25.0, final_div_factor=1000.0)
         if self.cfg.scheduler != "cosine":
             raise ValueError(f"scheduler must be cosine, step or onecycle, got {self.cfg.scheduler!r}")
+        if self.cfg.task == "pretrain" and self.recipe.sched_interval == "step":
+            # official LeJEPA: warm-up and cosine counted in batches, the lr changes at every step
+            return _schedule(opt, self.epochs1 * self.bpe, self.warmup * self.bpe, self.eta_min_ratio, self.lr)
         return _schedule(opt, self.epochs1, self.warmup, self.eta_min_ratio, self.lr)
 
     def _hp(self, name, default):
@@ -306,7 +331,10 @@ class Trainer:
 
     def _setup_pretrain(self):
         cfg = self.cfg
-        self.recipe = load_recipe(cfg.recipe, dataset=cfg.dataset)
+        self.recipe = load_recipe(cfg.recipe, dataset=cfg.dataset, model=cfg.model)
+        if self.recipe.grad_clip is not None and cfg.grad_clip != self.recipe.grad_clip:
+            raise ValueError(f"recipe {cfg.recipe!r} requires grad_clip: {self.recipe.grad_clip:g} in the run config "
+                             f"(0 = no gradient clipping), got {cfg.grad_clip:g}")
         self.model.train()
         self.criterion = LeJEPALoss(self.model.deepest_channels(), self.recipe).to(self.device)
         self.params = [p for p in list(self.model.encoder.parameters()) + list(self.criterion.parameters())
@@ -444,7 +472,28 @@ class Trainer:
                 "stage": self.stage, "stage2": self.stage2.state_dict() if self.stage2 is not None else None,
                 "epoch": self.epoch, "batch_in_epoch": self.batch_in_epoch, "step": self.step,
                 "sums": self.sums, "n": self.n,
-                "rng": _rng_state(), "config": dataclasses.asdict(self.cfg)}
+                "rng": _rng_state(), "config": dataclasses.asdict(self.cfg),
+                "recipe": dataclasses.asdict(self.recipe) if self.cfg.task == "pretrain" else None}
+
+    def _write_recipe(self):
+        """The recipe as resolved for this run (by_dataset / by_model applied), next to config.yaml."""
+        text = f"# resolved from configs/lejepa/ ({self.cfg.recipe}) for model {self.cfg.model}, dataset {self.cfg.dataset}\n"
+        (self.dir / "recipe.yaml").write_text(text + yaml.safe_dump(dataclasses.asdict(self.recipe), sort_keys=False))
+
+    def _check_recipe(self, stored: dict | None):
+        """A pre-training resume must use the recipe the run started with (the YAML in configs/lejepa/ may have changed)."""
+        new = dataclasses.asdict(self.recipe)
+        if stored is None:      # checkpoint written before the recipe was stored: nothing to compare with
+            print(f"[resume] warning: {self.last_ckpt} has no stored recipe (older code); "
+                  f"continuing with recipe {self.cfg.recipe!r} as resolved now")
+        else:
+            diff = sorted(k for k in new if new[k] != stored.get(k, new[k]))
+            if diff:
+                raise ValueError(f"{self.last_ckpt}: recipe {self.cfg.recipe!r} differs from the one of the run being "
+                                 f"resumed in {diff} (see recipe.yaml in the run directory); use another run name, "
+                                 "or delete the run directory to start over")
+        if not (self.dir / "recipe.yaml").exists():
+            self._write_recipe()
 
     def _resume(self):
         s = torch.load(self.last_ckpt, map_location="cpu", weights_only=False)
@@ -453,6 +502,8 @@ class Trainer:
         if diff:
             raise ValueError(f"{self.last_ckpt}: config differs from the run being resumed in {diff}; "
                              "use another run name, or delete the run directory to start over")
+        if self.cfg.task == "pretrain":
+            self._check_recipe(s.get("recipe"))
         if s.get("stage", 1) == 2:      # rebuild the stage-2 modules, optimizer and scheduler, then load their states
             self._enter_stage2()
             if s["stage2"] is not None:
@@ -569,11 +620,10 @@ class Trainer:
 
     def fit(self):
         cfg = self.cfg
-        bpe = math.ceil(self.sampler.epoch_len / cfg.batch_size)
-        if cfg.max_steps_per_epoch:
-            bpe = min(bpe, cfg.max_steps_per_epoch)
+        bpe = self.bpe
         print(f"[run] {cfg.name}: {cfg.task} {cfg.model} on {cfg.dataset} | device {self.device} "
-              f"precision {self.precision} | {len(self.train_set)} samples, {bpe} batches/epoch, {self.epochs} epochs")
+              f"precision {self.precision} | {len(self.train_set)} samples, {bpe} batches/epoch, {self.epochs} epochs"
+              f" | lr schedule per {'step' if self.sched_per_step else 'epoch'}")
         t_ckpt = time.time()
         while self.epoch < self.epochs:
             if self.stage == 1 and self.epoch >= self.epochs1 and cfg.stage2_epochs:
@@ -601,7 +651,7 @@ class Trainer:
                     torch.nn.utils.clip_grad_norm_(self.params, cfg.grad_clip)
                 self.scaler.step(self.opt)
                 self.scaler.update()
-                if cfg.scheduler == "onecycle":
+                if self.sched_per_step:       # onecycle, or a pre-training recipe with sched_interval: step
                     self.sched.step()
                 self.step += 1
                 self.batch_in_epoch += 1
@@ -621,7 +671,7 @@ class Trainer:
                 val = (self.evaluate(self.val_set, (self.val_alignment,))[self.val_alignment] if run_val
                        else dict.fromkeys(METRICS, ""))
                 row.update({f"val_{k}": v for k, v in val.items()})
-            if cfg.scheduler != "onecycle":
+            if not self.sched_per_step:
                 self.sched.step()
             self.epoch, self.batch_in_epoch = self.epoch + 1, 0
             self.sums, self.n = {}, 0

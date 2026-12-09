@@ -227,8 +227,11 @@ class METER(DepthBaseline):
         return self.decoder(feats[-1], feats[:-1])
 
 
+MODEL_NAMES = ("flexdepth", "zipdepth", "bore", "meter")
+
+
 def build_model(name: str, variant: str | None = None) -> DepthBaseline:
-    """``flexdepth`` (n|s|m...), ``zipdepth`` (base|small), ``bore``, ``meter`` (xxs|xs|s)."""
+    """``flexdepth`` (n|s|m...), ``zipdepth`` (base|small), ``bore``, ``meter`` (xxs|xs|s): see ``MODEL_NAMES``."""
     if name == "flexdepth":
         return FlexDepth(variant or "n")
     if name == "zipdepth":

@@ -1,14 +1,15 @@
-# LeJEPA pre-training of the FlexDepth-Nano encoder on NYU raw + KITTI raw together (protocol, 28-29/11):
-# one run per model x variant (6 in total). Every batch is half NYU, half KITTI (BalancedEpochSampler);
-# NYU frames (480 x 640, 4:3) are resized to image_size, KITTI frames (375 x 1242) first get a random 4:3 crop
-# (375 x 500) and then the same resize (data.datasets.JointFrames). Paths are relative to the data root.
-# batch_size must be even; size it on the first real run (fp32 on the 1080 Ti).
+# Example: LeJEPA pre-training of the FlexDepth-Nano encoder on NYU raw + KITTI raw together (protocol, 28-29/11).
+# The six protocol runs have their own configs: configs/runs/pretrain_<model>_joint_<classic|dense>.yaml (same values
+# as this file for FlexDepth dense; the classic recipe also needs grad_clip: 0). Every batch is half NYU, half KITTI
+# (BalancedEpochSampler); NYU frames (480 x 640, 4:3) are resized to image_size, KITTI frames (375 x 1242) first get
+# a random 4:3 crop (375 x 500) and then the same resize (data.datasets.JointFrames). Paths are relative to the data
+# root. batch_size must be even.
 task: pretrain
 name: pretrain_flexdepth_joint_dense
 model: flexdepth
 variant: n
 dataset: joint
-recipe: dense               # classic | dense
+recipe: dense               # classic (with grad_clip: 0) | dense
 train_lists:
   nyu: splits/nyu_raw_frames_stride10.txt
   kitti: splits/kitti_raw_frames.txt

@@ -24,8 +24,11 @@ so LeJEPA gains are compared **within** each model, not across models.
 2. **LeJEPA pre-training** of the encoder on the deepest map (stride 32), **once per model and variant on
    NYU raw and KITTI raw together** (decided 28/11, replaces "one pre-training per dataset"), with test and
    validation scenes / drives of both datasets excluded and balanced sampling (see *Joint pre-training data*):
-   - classic: official recipe, [`configs/lejepa/classic.yaml`](../configs/lejepa/classic.yaml);
+   - classic: official recipe, [`configs/lejepa/classic.yaml`](../configs/lejepa/classic.yaml), with the declared
+     differences of *LeJEPA recipes* below;
    - dense: METER recipe (lambda 0.02, lr 5e-3, 4x4 grid), [`configs/lejepa/dense.yaml`](../configs/lejepa/dense.yaml);
+   - the six runs: `configs/runs/pretrain_<flexdepth|zipdepth|bore>_joint_<classic|dense>.yaml`, identical except
+     for name, model, variant, recipe and `grad_clip` (`tests/test_pretrain_configs.py`);
    - `classic_phase1.yaml` / `dense_phase1.yaml` reproduce the course-project code exactly: same views,
      loss and gradients for the same seed (`scripts/verify_phase1_equivalence.py`). The protocol `dense`
      differs from `dense_phase1` only in drawing crops and colour augmentation per image (phase 1 drew
@@ -70,7 +73,51 @@ budget call for them (Claudio, 28/11: "for now 1").
    "maybe later"). Candidates: SUN RGB-D, DIODE, Virtual KITTI 2. Which checkpoints and which split: to define
    when the main results are in.
 
-## Joint pre-training data (`dataset: joint`, `configs/runs/example_pretrain_joint.yaml`)
+## LeJEPA recipes (pre-training)
+**classic** follows the official code (galilai-group/lejepa @ c293d29: README "GOTO hyperparameters", paper,
+`MINIMAL.md`), checked against it on 8/12. On 9/12 Claudio agreed to correct three points (no gradient clipping,
+schedule stepped every batch, BoRe weight decay) and to keep and declare the 2 + 6 views. What follows the official code:
+- the README views and augmentation: 2 global views of 224 px (scale 0.3-1) and 6 local views of 98 px (0.05-0.3),
+  flip, colour jitter, grayscale, blur, solarize; projector MLP 2048-2048-512 with BatchNorm on the global average
+  of the deepest map; SIGReg (Epps-Pulley, 17 points; 1024 slices, ~1000 in the official launch scripts),
+  lambda 0.05, invariance to the centre of the global views;
+- AdamW, lr 5e-4, weight decay **5e-4 for the CNN encoders** (FlexDepth, ZipDepth) and **5e-2 for BoRe-Depth**, whose
+  MPViT encoder is a transformer (official values by architecture; `by_model` in the recipe);
+- **no gradient clipping**, as the official code (`grad_clip: 0` in the recipe: the trainer refuses a classic run
+  whose config clips);
+- linear warm-up + cosine **stepped every batch**, from lr / 100 to lr, then down to lr / 1000
+  (`sched_interval: step`).
+
+Declared differences from the official recipe (kept on purpose, to state in the paper):
+1. **2 + 6 views on every encoder.** The paper trains non-ViT backbones on global views only; we keep the README
+   multi-crop for all three encoders (decided 9/12): one recipe for every encoder, and the same number of views (8)
+   as the dense variant.
+2. **Warm-up of 10 epochs out of 50**, as phase 1 and dense (`MINIMAL.md` warms up for 1 epoch; the README gives no length).
+3. **Precision:** fp32 on Pascal, fp16 autocast on Volta and newer, never bf16 (the official code trains in bf16;
+   SIGReg diverged in bf16 in phase 1).
+4. **Batch size and epochs** set by the lab budget: batch 64 (half NYU, half KITTI), 50 epochs (the official runs use
+   batch 512 and 100-400 epochs).
+
+**dense** is the METER recipe and is not changed: schedule stepped once per epoch, gradient clipping 1.0 (trainer
+default), lambda 0.02, lr 5e-3, weight decay 5e-2, 2 x 256 px + 6 x 128 px views, projector 256-512-64 per token.
+
+**Limitation (not corrected): projector size.** The classic projector (official MLP on the pooled map) has 23-26
+times the parameters of the dense one (per-token MLP of METER), as many as the encoder itself, measured on 9/12:
+
+| Encoder | Encoder params | Classic projector | Dense projector | Ratio |
+|---|---|---|---|---|
+| FlexDepth-Nano | 1.37 M | 5.78 M | 0.23 M | 24.9x |
+| ZipDepth-Base | 6.63 M | 6.04 M | 0.26 M | 22.8x |
+| BoRe-Depth | 5.63 M | 5.70 M | 0.22 M | 25.7x |
+
+The projector is discarded after pre-training (only the encoder is fine-tuned), but it shapes the pre-training
+objective, so classic vs dense also differ in projector capacity. Stated as a limitation; an ablation (e.g. dense
+with the classic projector) only if reviewers ask for it (Claudio, 9/12).
+
+Runs keep what they used: a pre-training stores its resolved recipe (`recipe.yaml` in the run directory and in the
+checkpoint), and a resume with a different recipe is refused.
+
+## Joint pre-training data (`dataset: joint`, `configs/runs/pretrain_*_joint_*.yaml`)
 - Every batch holds the same number of NYU and KITTI frames, so neither dataset dominates (Claudio: balanced
   sampling; Luca: half-half batches). Frames come from `nyu_raw_frames_stride10.txt` and `kitti_raw_frames.txt` (KITTI train drives),
   both checked by `check_list` (no test or validation scene / drive).
@@ -120,4 +167,5 @@ lists were also checked on every path of every line.
 - BoRe-Depth: its MPViT `train()` returns `None` (never chain `.eval()`); mmcv is replaced by plain PyTorch
   for norm layers and checkpoint loading; its public weights must be loaded with strict key checking
   (the original code uses `strict=False`).
-- METER needs view sizes divisible by 32 (phase 1 used 256 / 128 px views).
+- METER needs view sizes divisible by 32 (phase 1 used 256 / 128 px views), so the classic 224 / 98 px views do
+  not fit it; FlexDepth, ZipDepth and BoRe-Depth accept them (4 x 4 deepest map at 98 px, 7 x 7 at 224 px).

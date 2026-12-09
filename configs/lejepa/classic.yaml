@@ -1,11 +1,19 @@
-# LeJEPA classic, official recipe (galilai-group/lejepa README and paper): protocol default.
+# LeJEPA classic, official recipe (galilai-group/lejepa @ c293d29: README "GOTO hyperparameters", paper, MINIMAL.md):
+# protocol default. Kept: the README views (2 global 224 px + 6 local 98 px) and augmentation, the projector
+# MLP(2048, 2048, 512) + BatchNorm, SIGReg, AdamW lr 5e-4, weight decay by encoder type, no gradient clipping,
+# warm-up + cosine stepped every batch down to lr / 1000.
+# Differences, declared in docs/protocol.md: the 2 + 6 views on every encoder (the paper uses only global views
+# for non-ViT backbones), warm-up 10 epochs (MINIMAL.md: 1), fp32 / fp16 instead of bf16, batch size and epochs
+# set by the lab budget.
 variant: classic
 lambd: 0.05             # loss = lambd * SIGReg + (1 - lambd) * invariance
 n_global: 2
 global_size: 224
 global_scale: [0.3, 1.0]
 n_local: 6
-local_size: 98          # METER needs view sizes divisible by 32 (use classic_phase1 sizes for it)
+local_size: 98          # official; FlexDepth / ZipDepth / BoRe give a 4x4 deepest map at 98 px and 7x7 at 224 px.
+                        # METER (phase 1, not in the protocol) needs multiples of 32 for both sizes: override them
+                        # with global_size 256 / local_size 128, as main.py check does
 local_scale: [0.05, 0.3]
 solarize_p: 0.2
 proj_dims: [2048, 2048, 512]
@@ -16,7 +24,11 @@ num_slices: 1024
 epps_points: 17
 epps_t_max: null        # library default
 lr: 5.0e-4
-weight_decay: 5.0e-4    # official value for CNN encoders
+weight_decay: 5.0e-4    # official value for CNN encoders (FlexDepth, ZipDepth); BoRe below
+by_model:
+  bore: {weight_decay: 5.0e-2}   # official value for transformers: BoRe-Depth's encoder is MPViT
 epochs: 50
 warmup_epochs: 10
-eta_min_ratio: 1.0e-3
+eta_min_ratio: 1.0e-3   # final lr = lr / 1000 (official)
+sched_interval: step    # official MINIMAL.md: scheduler.step() after every batch
+grad_clip: 0.0          # official: no gradient clipping; the run config must say grad_clip: 0
