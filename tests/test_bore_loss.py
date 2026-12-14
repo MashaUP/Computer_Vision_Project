@@ -40,22 +40,34 @@ def test_normals_of_a_plane_are_constant_and_unit_length():
     assert flat[:, :2, 2:-2, 2:-2].abs().max() < 1e-5 and flat[:, 2, 2:-2, 2:-2].abs().min() > 0.999
 
 
-def test_pd_to_depth_recovers_depth_from_affine_inverse_depth_and_is_positive():
+def test_pd_to_depth_recovers_depth_from_scaled_inverse_depth_and_is_positive():
     torch.manual_seed(0)
     depth = torch.rand(2, 1, 20, 30) * 5 + 0.5
-    pd = (1.0 / depth - 0.1) / 2.0                                    # affine-invariant inverse depth (can be negative)
-    assert torch.allclose(pd_to_depth(pd, depth, 0.1, 10.0), depth, rtol=1e-3)
+    assert torch.allclose(pd_to_depth(3.0 / depth, depth, 0.1, 10.0), depth, rtol=1e-4)
     out = pd_to_depth(torch.randn(2, 1, 20, 30) * 50, depth, 0.1, 10.0)
     assert out.min() >= 0.1 - 1e-6 and out.max() <= 10.0 + 1e-6 and torch.isfinite(out).all()
 
 
-def test_boundary_loss_is_zero_for_a_pseudo_depth_equal_up_to_scale_and_shift():
+def test_boundary_loss_does_not_vanish_on_a_flat_prediction():
+    # regression: a scale + shift fit to a flat D flattened PD too, and L_bnd went to 0 (lab, 15/12)
+    torch.manual_seed(0)
+    h, w = 40, 48
+    K = _K(2, h, w)
+    flat = torch.full((2, 1, h, w), 0.2)
+    pd = 1.0 / (torch.rand(2, 1, h, w) * 4 + 1.0)
+    target = pd_to_depth(pd, flat, 0.1, 100.0)
+    assert (target.amax((1, 2, 3)) / target.amin((1, 2, 3)) > 2).all()
+    _, l_normal, _ = boundary_loss(flat, pd, K, torch.rand(2, 3, h, w), EdgeguidedNormalRankingLoss(), 0.1, 100.0)
+    assert l_normal.item() > 0.1
+
+
+def test_boundary_loss_is_zero_for_a_pseudo_depth_equal_up_to_scale():
     torch.manual_seed(0)
     h, w = 40, 48
     K = _K(2, h, w)
     img = torch.rand(2, 3, h, w)
     depth = torch.rand(2, 1, h, w) * 4 + 1.0
-    pd = 3.0 / depth + 0.7                                            # PD is an affine function of the inverse depth
+    pd = 3.0 / depth                                                  # PD is a scaled inverse depth
     loss, l_normal, l_rank = boundary_loss(depth, pd, K, img, EdgeguidedNormalRankingLoss(), 0.1, 100.0)
     assert loss.item() < 1e-4 and l_normal.item() < 1e-4 and l_rank.item() < 1e-4
 

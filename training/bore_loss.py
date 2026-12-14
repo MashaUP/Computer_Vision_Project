@@ -56,15 +56,15 @@ def depth_consistency(d_proj: torch.Tensor, d_interp: torch.Tensor) -> torch.Ten
 
 
 def pd_to_depth(pd: torch.Tensor, depth: torch.Tensor, min_depth: float, max_depth: float) -> torch.Tensor:
-    """Depth Anything V2 output is affine-invariant inverse depth: fit ``s * pd + t ~ 1 / D`` per image, then ``1 / (.)``."""
-    pd, inv = pd.float(), 1.0 / depth.detach().float()                       # D detached: PD is a target, not a path
-    valid = ((depth > min_depth * 1.001) & (depth < max_depth * 0.999)).float()   # clamped (saturated) pixels do not count
-    n = valid.sum((1, 2, 3), keepdim=True).clamp(min=1.0)
-    m_p, m_i = (pd * valid).sum((1, 2, 3), keepdim=True) / n, (inv * valid).sum((1, 2, 3), keepdim=True) / n
-    s = ((pd - m_p) * (inv - m_i) * valid).sum((1, 2, 3), keepdim=True) / (
-        ((pd - m_p) ** 2 * valid).sum((1, 2, 3), keepdim=True) + 1e-8)
-    inv_pd = (s * (pd - m_p) + m_i).clamp(1.0 / max_depth, 1.0 / min_depth)  # positive, so the inverse is a depth
-    return 1.0 / inv_pd
+    """Depth Anything V2 inverse depth to depth: per-image median scale ``s = median(1 / D) / median(pd)``, then ``1 / (s * pd)``.
+
+    Scale only, no fit of D's structure: a least-squares scale + shift on a flat D gives s ~ 0, a flat target and a
+    vanishing ``L_bnd``. Normals do not depend on the scale; DAv2's unknown shift is ignored (declared in the protocol).
+    """
+    pd = pd.float()
+    m_i = (1.0 / depth.detach().float()).flatten(1).median(1).values.view(-1, 1, 1, 1)
+    m_p = pd.flatten(1).median(1).values.view(-1, 1, 1, 1).clamp(min=1e-6)
+    return 1.0 / (pd * (m_i / m_p)).clamp(1.0 / max_depth, 1.0 / min_depth)
 
 
 def boundary_loss(depth: torch.Tensor, pd: torch.Tensor, K: torch.Tensor, img: torch.Tensor, ranking,
