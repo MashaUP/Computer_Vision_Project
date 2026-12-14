@@ -206,16 +206,20 @@ class BoReDepth(DepthBaseline):
         return self.decoder(feats)[0]  # finest-scale depth
 
     def enable_grad_checkpointing(self):
-        """Recompute each MPViT attention stage in the backward pass: same gradients, less memory, slower.
+        """Recompute every MPViT block (attention layer, InvRes, patch embedding) in the backward pass: same gradients,
+        less memory, slower.
 
-        The stage forwards are wrapped on the instances (``sota/`` untouched, state-dict keys unchanged). The recompute
-        updates BatchNorm running statistics twice per step; harmless here, as fine-tuning re-estimates them (bn_lists).
+        Per block, not per stage: a whole stage recomputed at once re-materialises all its activations together and the
+        dense recipe (256 / 128 px views) still ran out of memory (lab, 15/12). The forwards are wrapped on the instances
+        (``sota/`` untouched, state-dict keys unchanged). The recompute updates BatchNorm running statistics twice per
+        step; harmless here, as fine-tuning re-estimates them (bn_lists).
         """
         from torch.utils.checkpoint import checkpoint
 
-        for stage in self.encoder.mhca_stages:
-            fwd = stage.forward
-            stage.forward = lambda *a, _f=fwd: (checkpoint(_f, *a, use_reentrant=False)
+        for m in self.encoder.modules():
+            if type(m).__name__ in ("MHCABlock", "ResBlock", "DWCPatchEmbed"):
+                fwd = m.forward
+                m.forward = lambda *a, _f=fwd: (checkpoint(_f, *a, use_reentrant=False)
                                                 if torch.is_grad_enabled() else _f(*a))
         return self
 
