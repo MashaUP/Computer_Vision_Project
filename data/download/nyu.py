@@ -5,14 +5,17 @@
     python -m data.download.nyu extract-raw       # unzip the raw parts (add --delete-zip to free space)
     python -m data.download.nyu frames            # RGB frame list for LeJEPA, test + validation scenes excluded
     python -m data.download.nyu triplets          # validation scenes + frame triplets (FlexDepth self-supervised training)
+    python -m data.download.nyu val-pairs         # validation: RGB + Kinect depth projected on it (needs `triplets` first)
 
 Everything goes under ``<data root>/nyu`` (``LG_DATA_ROOT``, ``/mnt/hhd3/<user>/data`` on the lab):
 
     nyu/downloads/   nyu_depth_v2_labeled.mat, splits.mat, <part>.zip     (resumable, size-checked)
     nyu/raw/         <scene>/r-*.ppm (RGB), d-*.pgm (raw depth), a-*.dump, INDEX.txt
     nyu/labeled/     {train,test}/<index>_{rgb,depth}.png   (depth: uint16 millimetres)
+    nyu/rect/        <scene>/r-*.png   rectified RGB (448 x 608), also written by scripts/train_flexdepth_nyu.py --make-png
+    nyu/rect_depth/  <scene>/r-*.png   raw Kinect depth projected on it (uint16 mm, 0 = no measurement, not inpainted)
     ../splits/       nyu_labeled_{train,test}.txt, nyu_test_scenes.txt, nyu_raw_frames_stride<k>.txt,
-                     nyu_raw_val_scenes.txt, nyu_raw_triplets_{train,val}.txt
+                     nyu_raw_val_scenes.txt, nyu_raw_triplets_{train,val}.txt, nyu_raw_val_pairs.txt
 
 Downloads resume where they stopped (HTTP range requests; the NYU server supports them) and are
 checked against the size the server reports, so the command can simply be re-run after an
@@ -294,6 +297,62 @@ def cmd_triplets(args) -> int:
     return 0
 
 
+def _val_pair(job):
+    """Write the rectified RGB and the projected depth PNG of one validation frame; return its list line."""
+    import cv2
+
+    from data import nyu_projection as P
+
+    root, rel, pgm = job
+    rgb_png = root / "nyu" / "rect" / Path(rel).relative_to("nyu/raw").with_suffix(".png")
+    depth_png = root / "nyu" / "rect_depth" / Path(rel).relative_to("nyu/raw").with_suffix(".png")
+    for dest, make in ((rgb_png, lambda: P.rectify(root / rel)),
+                       (depth_png, lambda: P.depth_png(P.read_raw_depth(pgm)))):
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(dest.stem + ".tmp.png")
+            ok = cv2.imwrite(str(tmp), cv2.cvtColor(make(), cv2.COLOR_RGB2BGR) if dest is rgb_png else make())
+            if not ok:
+                raise RuntimeError(f"cannot write {dest}")
+            tmp.replace(dest)                                   # never a half-written PNG
+    return f"{rgb_png.relative_to(root)} {depth_png.relative_to(root)}"
+
+
+def cmd_val_pairs(args) -> int:
+    """Validation list of (rectified RGB, projected raw Kinect depth), as SC-DepthV3 validates (``val_mode: depth``).
+
+    Frames: every ``--stride``-th RGB frame of each scene of ``nyu_raw_val_scenes.txt`` (written by ``triplets``), its
+    depth the ``d-*.pgm`` nearest in time (at most ``--max-gap`` seconds away). The depth is the raw Kinect depth
+    projected on the rectified RGB (``data/nyu_projection.py``, port of the NYU toolbox), not filled in: 0 = invalid.
+    """
+    import concurrent.futures as cf
+
+    from data import nyu_projection as P
+
+    val_file = splits_dir() / "nyu_raw_val_scenes.txt"
+    if not val_file.exists():
+        raise SystemExit("run `triplets` first: it writes the validation scenes")
+    val = set(val_file.read_text().split())
+    root, jobs = paths.data_root(), []
+    for scene in sorted(p for p in (nyu_root() / "raw").rglob("*") if p.is_dir() and any(p.glob("r-*.ppm"))):
+        if scene_id(scene.name) not in val:
+            continue
+        depths = sorted(scene.glob("d-*.pgm"), key=P.frame_time)
+        frames = [f for f in sorted(scene.glob("r-*.ppm"), key=frame_time)[::args.stride] if ppm_ok(f)]
+        for f in frames:
+            d = P.nearest_depth(frame_time(f), depths, args.max_gap) if depths else None
+            if d is not None:
+                jobs.append((root, str(f.relative_to(root)), d))
+    if not jobs:
+        raise SystemExit("no validation frame has a depth within the time gap")
+    with cf.ProcessPoolExecutor(args.workers) as pool:
+        lines = list(pool.map(_val_pair, jobs, chunksize=16))
+    out = splits_dir() / "nyu_raw_val_pairs.txt"
+    out.write_text("\n".join(lines) + "\n")
+    print(f"{len(lines)} validation pairs from {len(val)} scenes (stride {args.stride}) -> {out}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -312,6 +371,11 @@ def main(argv=None) -> int:
     p.add_argument("--step", type=int, default=TRIPLET_STEP)
     p.add_argument("--max-gap", type=float, default=MAX_GAP_S, help="seconds")
     p.set_defaults(func=cmd_triplets)
+    p = sub.add_parser("val-pairs", help="validation pairs: rectified RGB + raw Kinect depth projected on it")
+    p.add_argument("--stride", type=int, default=10, help="every n-th RGB frame of a validation scene")
+    p.add_argument("--max-gap", type=float, default=0.1, help="largest RGB-depth time difference, seconds")
+    p.add_argument("--workers", type=int, default=6)
+    p.set_defaults(func=cmd_val_pairs)
     args = ap.parse_args(argv)
     return args.func(args)
 

@@ -25,7 +25,8 @@ A recipe with ``grad_clip`` set requires that value in the run config (``classic
 
 Run directory: ``<runs root>/<name>/`` with ``config.yaml``, ``metrics.csv``, ``last.ckpt``, for pre-training
 ``recipe.yaml`` (the resolved recipe), and for fine-tuning ``model_epoch<NNN>.pt`` after every epoch (1-based)
-besides the final ``model.pt``.
+besides the final ``model.pt`` (the last epoch, or with ``select_best`` the epoch with the lowest validation
+abs_rel, named in ``best_epoch.txt``).
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ import dataclasses
 import math
 import os
 import random
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +52,7 @@ from models.public_weights import load_public_weights
 from sota.loader import load_zipdepth_loss
 from training.lejepa import LeJEPALoss, lejepa_step, load_recipe
 from training.losses import silog_loss
+from training.bore_loss import BoReLoss
 from training.photometric import PhotometricLoss, dynamic_masks
 from utils import paths
 from utils.device import autocast, pick_device, precision_for
@@ -77,10 +80,10 @@ class RunConfig:
     # finetune
     init: str = "random"                   # random | lejepa | public
     encoder_ckpt: str | None = None        # lejepa: path to encoder.pt of a pre-training run
-    loss: str = "silog"                    # photometric (FlexDepth, BoRe) | zipdepth (ZipDepth) | silog (ground truth, reference)
+    loss: str = "silog"                    # photometric (FlexDepth) | bore (BoRe-Depth) | zipdepth (ZipDepth) | silog (ground truth, reference)
     smooth_weight: float = 1e-3            # photometric: edge-aware smoothness weight
     pose_pretrained: bool = True           # photometric: ImageNet ResNet-18 init for PoseNet
-    pseudo_teacher: str = "dav2_vitl"      # zipdepth: folder of <data root>/pseudo_depth/ (scripts/make_pseudo_depth.py)
+    pseudo_teacher: str = "dav2_vitl"      # zipdepth, bore: folder of <data root>/pseudo_depth/ (scripts/make_pseudo_depth.py)
     bn_recal_batches: int = 200
     bn_list: str | None = None             # random init: list of unlabelled frames for BatchNorm (default: train_list)
     bn_lists: dict[str, str] | None = None  # random init (protocol): the joint pre-training frames {nyu: ..., kitti: ...}
@@ -116,6 +119,7 @@ class RunConfig:
     ckpt_minutes: float = 30.0
     log_every: int = 50
     val_every: int = 1                     # validate every N epochs (and always after the last one)
+    select_best: bool = False              # finetune: model.pt = the epoch with the lowest val abs_rel (needs val_list)
     max_steps_per_epoch: int | None = None  # pilot runs: cut every epoch short
 
     @classmethod
@@ -292,6 +296,7 @@ class Trainer:
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.precision == "fp16-mixed")
         self.epoch, self.batch_in_epoch, self.step = 0, 0, 0
         self.sums, self.n = {}, 0      # running train means of the current epoch
+        self.best = None               # select_best: (val abs_rel, epoch 1-based) of the best validated epoch
         self.last_ckpt = self.dir / "last.ckpt"
         if self.last_ckpt.exists():
             self._resume()
@@ -371,8 +376,12 @@ class Trainer:
 
     def _setup_finetune(self):
         cfg = self.cfg
-        if cfg.loss not in ("silog", "photometric", "zipdepth"):
+        if cfg.loss not in ("silog", "photometric", "zipdepth", "bore"):
             raise ValueError(f"unknown loss {cfg.loss!r}")
+        if cfg.select_best and not cfg.val_list:
+            raise ValueError("select_best needs a val_list (the epoch is chosen on validation abs_rel)")
+        if cfg.loss == "bore" and cfg.model != "bore":
+            raise ValueError(f"loss 'bore' is BoRe-Depth's own stage-1 loss, not for {cfg.model!r}")
         if cfg.loss == "zipdepth" and self.model.output_kind != "relu_inverse_depth":
             raise ValueError(f"loss 'zipdepth' is ZipDepth's own loss (affine-invariant inverse depth), not for {cfg.model!r}")
         if cfg.model == "zipdepth" and cfg.loss == "photometric":
@@ -396,6 +405,9 @@ class Trainer:
         if cfg.loss == "photometric":
             self.train_set = TripletList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size,
                                          cfg.dataset, train=True)
+        elif cfg.loss == "bore":
+            self.train_set = TripletList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size,
+                                         cfg.dataset, train=True, teacher=cfg.pseudo_teacher)
         elif cfg.loss == "zipdepth":
             self.train_set = PseudoDepthList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size,
                                              cfg.dataset, teacher=cfg.pseudo_teacher, train=True)
@@ -417,6 +429,10 @@ class Trainer:
             self.criterion = PhotometricLoss(
                 smooth_weight=cfg.smooth_weight, pose_pretrained=cfg.pose_pretrained
             ).to(self.device)
+            self.params = [p for p in list(self.model.decoder_parameters()) + list(self.criterion.parameters())
+                           if p.requires_grad]
+        elif cfg.loss == "bore":
+            self.criterion = BoReLoss(pose_pretrained=cfg.pose_pretrained).to(self.device)
             self.params = [p for p in list(self.model.decoder_parameters()) + list(self.criterion.parameters())
                            if p.requires_grad]
         elif cfg.loss == "zipdepth":
@@ -485,7 +501,7 @@ class Trainer:
                 "opt": self.opt.state_dict(), "sched": self.sched.state_dict(), "scaler": self.scaler.state_dict(),
                 "stage": self.stage, "stage2": self.stage2.state_dict() if self.stage2 is not None else None,
                 "epoch": self.epoch, "batch_in_epoch": self.batch_in_epoch, "step": self.step,
-                "sums": self.sums, "n": self.n,
+                "sums": self.sums, "n": self.n, "best": self.best,
                 "rng": _rng_state(), "config": dataclasses.asdict(self.cfg),
                 "recipe": dataclasses.asdict(self.recipe) if self.cfg.task == "pretrain" else None}
 
@@ -530,6 +546,7 @@ class Trainer:
         self.scaler.load_state_dict(s["scaler"])
         self.epoch, self.batch_in_epoch, self.step = s["epoch"], s["batch_in_epoch"], s["step"]
         self.sums, self.n = s["sums"], s["n"]
+        self.best = s.get("best")
         _set_rng_state(s["rng"])
         print(f"[resume] {self.last_ckpt}: epoch {self.epoch}, batch {self.batch_in_epoch}, step {self.step}")
 
@@ -612,6 +629,16 @@ class Trainer:
                 b["prev"], b["target"], b["next"], b["K"], b["inv_K"], var=var, masks=masks,
             )
             return res["loss"], {k: v.item() for k, v in res.items()}
+        if self.cfg.loss == "bore":
+            b = {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
+            n = b["target_aug"].shape[0]
+            hw = b["target_aug"].shape[-2:]
+            frames = torch.cat([b["prev_aug"], b["target_aug"], b["next_aug"]])
+            out = self.model.decode(self._encode_frozen(frames), hw)       # one pass for the three frames
+            depth = self._depth(out, hw).clamp(MIN_DEPTH, self.range_max)
+            res = self.criterion(tuple(depth.split(n)), b["prev_aug"], b["target_aug"], b["next_aug"],
+                                 b["prev"], b["target"], b["next"], b["K"], b["inv_K"], b["pd"])
+            return res["loss"], {k: v.item() for k, v in res.items()}
         if self.cfg.loss == "zipdepth":
             rgb, target = (t.to(self.device, non_blocking=True) for t in batch)
             out = self.model.decode(self._encode_frozen(rgb), rgb.shape[-2:])
@@ -685,6 +712,8 @@ class Trainer:
                 val = (self.evaluate(self.val_set, (self.val_alignment,))[self.val_alignment] if run_val
                        else dict.fromkeys(METRICS, ""))
                 row.update({f"val_{k}": v for k, v in val.items()})
+                if run_val and (self.best is None or val["abs_rel"] < self.best[0]):
+                    self.best = (float(val["abs_rel"]), self.epoch + 1)
             if not self.sched_per_step:
                 self.sched.step()
             self.epoch, self.batch_in_epoch = self.epoch + 1, 0
@@ -697,7 +726,13 @@ class Trainer:
             t_ckpt = time.time()
         if self.cfg.task == "pretrain":
             torch.save(self.model.encoder.state_dict(), self.dir / "encoder.pt")
-        torch.save(self.model.state_dict(), self.dir / "model.pt")
+        if self.cfg.select_best:       # the paper's choice (BoRe-Depth): the best validated epoch, not the last one
+            abs_rel, epoch = self.best
+            shutil.copyfile(self.dir / f"model_epoch{epoch:03d}.pt", self.dir / "model.pt")
+            (self.dir / "best_epoch.txt").write_text(f"{epoch}\n")
+            print(f"[best] epoch {epoch}: val abs_rel {abs_rel:.4f} -> model.pt")
+        else:
+            torch.save(self.model.state_dict(), self.dir / "model.pt")
         print(f"[done] {self.dir}")
         return self.dir
 

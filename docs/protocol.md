@@ -36,10 +36,10 @@ so LeJEPA gains are compared **within** each model, not across models.
 3. **Frozen encoder, decoder-only training**, identical procedure for the three initialisations
    (random, LeJEPA classic, LeJEPA dense), **separately on NYU and on KITTI**, **1 seed for now**
    (`training/trainer.py`, `task: finetune`). The same jointly pre-trained encoder is used for both datasets.
-   - Loss (decided 28/11): the original loss of each model. FlexDepth and BoRe-Depth: photometric
-     self-supervised loss on frame triplets (`training/photometric.py`, `loss: photometric`); FlexDepth on
-     its 4 decoder disparities as in Monodepth2 (7/12, after the collapse of the KITTI dense run), BoRe-Depth
-     on its finest output. Every fine-tuning saves `model_epoch<NNN>.pt` per epoch; `precision: fp32` forces fp32.
+   - Loss (decided 28/11): the original loss of each model. FlexDepth: photometric
+     self-supervised loss on frame triplets (`training/photometric.py`, `loss: photometric`) on
+     its 4 decoder disparities as in Monodepth2 (7/12, after the collapse of the KITTI dense run). BoRe-Depth: `loss: bore`
+     (14/12), stage 1 of its paper (see *BoRe-Depth stage 1* below), no longer `photometric`. Every fine-tuning saves `model_epoch<NNN>.pt` per epoch; `precision: fp32` forces fp32.
      FlexDepth follows its original recipe (`configs/runs/finetune_flexdepth_{kitti,nyu}_photometric.yaml`): NAdam without
      weight decay, StepLR(15, 0.1), gradient clipping 10, depth range 0.1 / 100 m on KITTI (`train_max_depth`; metrics stay
      capped at 80) and **both stages**: 30 epochs, then `stage2_epochs: 20` with a fresh decoder, two frozen copies of the
@@ -138,11 +138,24 @@ checkpoint), and a resume with a different recipe is refused.
 ## Splits (lists in `<data root>/splits/`, generated on the lab)
 | Dataset | Train (raw triplets) | Validation | Test |
 |---|---|---|---|
-| NYU Depth V2 | 24,863 | ~5% of the non-test raw scenes (hash of the scene id) | 654 labelled frames |
+| NYU Depth V2 | 24,863 | ~5% of the non-test raw scenes (hash of the scene id): every 10th RGB frame with the raw Kinect depth projected on it, `nyu_raw_val_pairs.txt` | 654 labelled frames |
 | KITTI | 27,154 (109 drives) | 14 drives (hash of the drive name): 1,595 triplets, 1,483 annotated frames | 652 Eigen pairs (28 drives, excluded entirely) |
 
 `data.datasets.check_list` rejects train lists that touch a test or validation scene / drive; on 28/11 the KITTI
 lists were also checked on every path of every line.
+
+**NYU validation (decided 14/12, replaces "no validation list on NYU", 1/12).** As SC-DepthV3 (`sc_depth_pl`,
+`datasets/validation_folders.py`, `val_mode: depth`): the depth of the validation scenes is the **raw Kinect depth projected
+on the rectified RGB frame, not inpainted**, and the metrics use only the pixels with a measurement (0 = invalid, plus the
+usual 0.001-10 m range and Eigen crop). `python -m data.download.nyu val-pairs` (after `triplets`, CPU) writes for every
+10th RGB frame of each scene of `nyu_raw_val_scenes.txt` the rectified RGB (`nyu/rect/`, 448 x 608, as `--make-png`), the
+depth `nyu/rect_depth/<scene>/r-*.png` (uint16 mm, same pixels) and the list `splits/nyu_raw_val_pairs.txt`. The depth comes from
+`data/nyu_projection.py`, a port of the official NYU toolbox (`toolbox_nyu_depth_v2.zip`, cs.nyu.edu/~fergus/datasets):
+constants of `camera_params.m` copied digit for digit; `project_depth_map.m` (depth undistortion with a noise mask, relative
+-> metric depth `351.3 / (1092.5 - d)`, depth plane -> depth world -> RGB world -> RGB plane, z-buffer, `maxDepth` 10 m); RGB
+undistorted with the same camera and the same 16 px crop as the PNG cache. Our choices: each RGB frame (the primary stream)
+gets the `d-*.pgm` nearest in time and is dropped if it is more than 0.1 s away (`INDEX.txt` is not read: the toolbox matches
+by the timestamps in the file names); stride 10 as `nyu_raw_frames_stride10.txt`. The 654 labelled test frames are untouched.
 
 ## Fairness rules
 - Same test sets (NYU 654, KITTI 652 annotated), same crops (Eigen / Garg) and depth caps (10 m / 80 m).
@@ -162,6 +175,40 @@ lists were also checked on every path of every line.
   the triplets: `python scripts/train_flexdepth_nyu.py --make-png --list splits/nyu_raw_frames_stride10.txt` (and
   once without `--list` for the triplets). A frame without its PNG is an error. NYU pre-trainings started before this
   (raw `.ppm`) must be restarted.
+
+### BoRe-Depth stage 1 (`loss: bore`, `configs/runs/finetune_bore_{nyu,kitti}.yaml`, decided 14/12)
+Source: arXiv 2511.04388, sec. III and IV-A2 (`sota/bore_depth` has no training code). `training/bore_loss.py`:
+`L = L_view + L_geo + L_bnd`, all weights 1, no smoothness term; 100 epochs, lr 1e-4; image size 256 x 320 (NYU) and
+256 x 832 (KITTI) as `get_size`; depth range 0.1 / 10 m (NYU), 0.1 / 80 m (KITTI) for the loss (the decoder spans 0.1-100).
+- `L_view`: 0.15 L1 + 0.85 (1 - SSIM) / 2 (the Monodepth2 error of `training/photometric.py`), warp with the predicted depth
+  and the pose, as SC-Depth: auto-mask (warped error below the unwarped one), pixels outside the source dropped, error
+  weighted by `1 - D_diff` (no gradient through the weight). The depth of the previous, target and next frames is predicted
+  in one pass (the encoder sees 3 x batch images).
+- `L_geo`: SC-Depth geometric consistency, `|D_proj - D_interp| / (D_proj + D_interp)`, mean over the valid pixels.
+- `L_bnd = 0.1 f(normals) + 0.1 f(Sobel edges)` against the Depth Anything V2 Large pseudo-depth PD
+  (`pseudo_depth/dav2_vitl/`, generated by `scripts/make_pseudo_depth.py` for the triplet list; read for the target frame).
+- **Choices where the paper is silent** (all ours): `f` = `1 - cos` for the normals, L1 for the edge magnitudes (SC-DepthV3's
+  normal loss needs metric depth and intrinsics for both maps, a relative PD has neither). PD is a relative inverse
+  depth, so both PD and the predicted inverse depth are normalised per image by median and mean absolute deviation, then
+  treated as a height field in units of the image side (Sobel 3 x 3 slopes, `n ~ (-dz/dx, -dz/dy, 1)`); the loss is
+  zero for an affine relation between them. Optimiser and schedule from SC-Depth (`sc_depth_pl`, `SC_Depth.py`): Adam
+  (AdamW with weight decay 0), constant lr (StepLR with gamma 1), no gradient clipping. Batch 8 (to tune on the lab).
+  Pose network: the Monodepth2 ResNet-18 of `training/photometric.py` (BoRe's own `PoseNet` loads its weights with
+  `torch.hub` and only the depth network is evaluated). Only the finest decoder output enters the loss. Epoch kept, as
+  the paper ("weights of the optimal performance period"): `select_best: true`, `model.pt` = the epoch with the
+  lowest validation abs_rel (median alignment), named in `best_epoch.txt`, on both datasets (NYU: the projected raw
+  Kinect validation pairs, see *Splits*). `model_epoch<NNN>.pt` are all stored. KITTI validation differs from
+  SC-DepthV3 (`sc_depth_pl` validates on raw single-scan LiDAR of its val drives): ours uses the annotated KITTI depth
+  GT of the 14 val drives, the same GT as our KITTI test, with the same Garg crop and 80 m cap.
+- Input normalisation of the BoRe wrapper is ImageNet mean / std (the released inference,
+  `sota/bore_depth/datasets/transforms.py`), no longer 0.45 / 0.225 (14/12: this also changes the pre-training).
+- **Stage 2 not reproduced**: its semantic loss uses an MPViT segmentation encoder that BoRe-Depth does not release.
+  The BoRe-Depth results are therefore stage-1 results. Checked 14/12: the paper names neither the MPViT size nor the
+  segmentation dataset or head; the authors do not release `train.py` (GitHub issues #4, #5; the request for the
+  semantic encoder in #5 has no answer); the official MPViT repo has segmentation weights only for MPViT-S / -B (UperNet,
+  ADE20K), whose channels differ from MPViT-Tiny's, so the cosine loss cannot use them; no fork, reproduction or third-party
+  MPViT-Tiny segmentation checkpoint was found. Training one ourselves would also bring supervised ImageNet + segmentation
+  knowledge into the encoder, confounding LeJEPA vs random init.
 
 ## Numerics
 - Pascal GPUs train in fp32, newer GPUs in fp16 autocast, never bf16 (SIGReg diverged in bf16 in phase 1):

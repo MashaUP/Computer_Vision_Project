@@ -17,7 +17,7 @@ encoder_ckpt: /work/runs/pretrain_zipdepth_joint_dense/encoder.pt
 loss: zipdepth
 pseudo_teacher: dav2_vitl   # <data root>/pseudo_depth/dav2_vitl/
 train_list: splits/nyu_raw_triplets_train.txt   # middle frame of each triplet, same frames as the photometric runs
-# no val_list on NYU (decided 1/12)
+val_list: splits/nyu_raw_val_pairs.txt   # raw Kinect depth projected on the rectified RGB (14/12), valid pixels only  (validated after scale-and-shift)
 image_size: [288, 384]
 optimizer: adamw
 lr: 1.0e-3

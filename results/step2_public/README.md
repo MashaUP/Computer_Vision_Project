@@ -105,3 +105,8 @@ scripts/alcor/run.sh cpu eval_zip_kitti  python3 main.py eval-public --model zip
 > evaluation converted with 80 m (far pixels off by up to ~11%). `training.trainer.PUBLIC_RANGE` now uses 100 m. Re-run
 > `eval-public --model flexdepth --dataset kitti` on the lab and `scripts/summarize_eval_public.py`. NYU and the other
 > models are not affected.
+
+> **BoRe-Depth to regenerate (14/12):** the wrapper normalised the input with mean 0.45 / std 0.225; the released BoRe-Depth
+> inference (`sota/bore_depth/datasets/transforms.py`) uses the ImageNet statistics, now used by `models/baselines.py`.
+> The BoRe-Depth NYU / KITTI rows were computed with the old normalisation: re-run `eval-public --model bore` on both datasets
+> and `scripts/summarize_eval_public.py` before quoting them.

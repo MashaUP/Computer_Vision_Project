@@ -10,7 +10,7 @@ loss: photometric
 smooth_weight: 1.0e-3
 pose_pretrained: true
 train_list: splits/nyu_raw_triplets_train.txt
-val_list: splits/nyu_labeled_val.txt
+val_list: splits/nyu_raw_val_pairs.txt
 image_size: [288, 384]
 epochs: 25
 lr: 1.0e-4

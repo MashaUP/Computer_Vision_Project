@@ -17,6 +17,7 @@ smooth_weight: 1.0e-3       # original --disparity_smoothness
 pose_pretrained: true       # ImageNet ResNet-18 for the pose net and the uncertainty net
 train_list: splits/nyu_raw_triplets_train.txt
 image_size: [288, 384]
+val_list: splits/nyu_raw_val_pairs.txt   # raw Kinect depth projected on the rectified RGB (14/12), valid pixels only
 optimizer: nadam            # original: no weight decay, default betas
 lr: 1.0e-4
 scheduler: step             # StepLR(15, 0.1) in stage 1, no warm-up

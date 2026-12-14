@@ -30,9 +30,11 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   2 + 6 views kept on every encoder and the other differences declared in `docs/protocol.md` (*LeJEPA recipes*);
   `dense` = METER recipe, unchanged. Do not edit `configs/lejepa/classic.yaml` or `dense.yaml` without asking:
   every pre-training stores its resolved recipe and a resume with a changed one is refused.
-- Step-3 loss (decided 28/11): the original loss where the model has one. `loss: photometric` for FlexDepth and
-  BoRe-Depth, `loss: zipdepth` for ZipDepth (`ZipDepthLoss` on Depth Anything V2 Large pseudo-depth, as in its
-  original distillation). `loss: silog` (ground truth) is only a reference. The trainer refuses `zipdepth` on other models.
+- Step-3 loss (decided 28/11): the original loss where the model has one. `loss: photometric` for FlexDepth,
+  `loss: bore` for BoRe-Depth (14/12: stage 1 of its paper, `L_view + L_geo + L_bnd` on DAv2 Large pseudo-depth; stage 2
+  not reproducible, its MPViT segmentation encoder is unreleased), `loss: zipdepth` for ZipDepth (`ZipDepthLoss` on
+  Depth Anything V2 Large pseudo-depth, as in its original distillation). `loss: silog` (ground truth) is only a
+  reference. The trainer refuses `zipdepth` and `bore` on other models.
 - LeJEPA pre-training (Claudio, 28/11): **one per model and variant on NYU raw + KITTI raw together**, balanced
   (half NYU, half KITTI per batch; NYU frame resized as today, KITTI random 4:3 crop then the same resize):
   6 pre-trainings. Fine-tuning separately on NYU and on KITTI:
@@ -41,6 +43,10 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - Pre-training and fine-tuning use the full NYU raw set, not only the 795 labeled frames.
 - NYU validation = ~5% of the non-test raw scenes (chosen by a hash of the scene id, so it never depends on which scenes are on disk; `data.datasets.check_list` rejects lists containing test or val scenes), excluded from LeJEPA pre-training (`frames`), train (`triplets`) and the 654 test scenes:
   `python -m data.download.nyu triplets` writes `nyu_raw_val_scenes.txt` and the train/val frame triplets.
+  Fine-tuning validates on those scenes (14/12, as SC-DepthV3): raw Kinect depth projected onto the rectified RGB frame
+  with the NYU toolbox calibration (`data/nyu_projection.py`), valid pixels only, every 10th frame:
+  `python -m data.download.nyu val-pairs` writes `nyu/rect_depth/` and `splits/nyu_raw_val_pairs.txt` (`val_list` of
+  every NYU fine-tuning config). `select_best: true` (model.pt = lowest val abs_rel epoch) only for BoRe, as its paper.
 
 ## Conventions
 - Run configs: YAML in `configs/runs/`. LeJEPA recipes: `configs/lejepa/` (per-dataset `by_dataset` and per-encoder
@@ -103,6 +109,7 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
    `splits/nyu_raw_frames_stride10.txt` (`scripts/train_flexdepth_nyu.py --make-png --list <list>`), a missing PNG is an error.
 
 ## Open items
-- Step-3 loss: `photometric` (FlexDepth, BoRe) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
+- Step-3 loss: `photometric` (FlexDepth), `bore` (BoRe, configs `finetune_bore_{nyu,kitti}.yaml`, batch 8 to tune;
+  BoRe input is ImageNet-normalised since 14/12, so eval-public BoRe must be regenerated) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
   is trained with the decoder in both. Not yet run as a training job on GPU.
 - `make_views` takes ~65% of a training step on CPU; not measured on GPU yet.

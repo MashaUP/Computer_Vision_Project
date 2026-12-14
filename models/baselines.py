@@ -195,11 +195,12 @@ class BoReDepth(DepthBaseline):
     def __init__(self):
         model = loader.load_bore()
         super().__init__(model.encoder, model.decoder)
-        self.register_buffer("mean", torch.full((1, 3, 1, 1), 0.45), persistent=False)
-        self.register_buffer("std", torch.full((1, 3, 1, 1), 0.225), persistent=False)
+        # ImageNet statistics: those of the released BoRe-Depth inference (sota/bore_depth/datasets/transforms.py)
+        self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
 
     def encode(self, x):
-        return list(self.encoder((x - self.mean) / self.std))  # SC-Depth style normalisation
+        return list(self.encoder((x - self.mean) / self.std))
 
     def decode(self, feats, hw):
         return self.decoder(feats)[0]  # finest-scale depth

@@ -38,7 +38,6 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import cv2
 import numpy as np
 from PIL import Image
 
@@ -48,19 +47,14 @@ if str(REPO_ROOT) not in sys.path:
 
 from data.datasets import check_list, read_list  # noqa: E402
 from data.download.nyu import download  # noqa: E402
+from data.nyu_projection import CROP, CX, CY, FULL_H, FULL_W, FX, FY, rectify  # noqa: E402
 from utils import paths  # noqa: E402
 
 os.environ.setdefault("WANDB_MODE", "disabled")                  # the trainer imports wandb; it is only used with --use_wb
 os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")  # FlexDepth torch.load()s a pickled ultralytics model
 
 HEIGHT, WIDTH = 288, 384
-CROP = 16                                                        # border pixels cut after undistortion
-FULL_W, FULL_H = 640, 480
-# NYU toolbox camera_params.m, RGB camera (values as in StructDepth datasets/nyu_dataset.py)
-FX, FY, CX, CY = 5.1885790117450188e+02, 5.1946961112127485e+02, 3.2558244941119034e+02, 2.5373616633400465e+02
-DIST = (2.0796615318809061e-01, -5.8613825163911781e-01, 7.2231363135888329e-04, 1.0479627195765181e-03,
-        4.9856986684705107e-01)                                    # k1 k2 p1 p2 k3
-CAM = np.array([[FX, 0, CX], [0, FY, CY], [0, 0, 1]])
+# calibration, rectify(), CROP, FULL_W/H: data/nyu_projection.py (shared with the validation depth projection)
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11{scale}-seg.pt"   # n: 6 182 636 bytes
 FLEXDEPTH_DIR = REPO_ROOT / "sota" / "flexdepth"
 
@@ -69,12 +63,6 @@ RECIPE = ["--use_var_net", "--use_step_2", "--num_epochs", "30", "--start_opt_ep
           "--resume", "--scales", "4", "--optim", "NAdam", "--learning_rate", "1e-4", "--batch_size", "12",
           "--height", str(HEIGHT), "--width", str(WIDTH), "--min_depth", "0.1", "--max_depth", "10",
           "--frame_ids", "0", "-1", "1", "--dy_mu"]
-
-
-def rectify(ppm_path) -> np.ndarray:
-    """RGB uint8 (448, 608, 3): the raw frame undistorted with the NYU intrinsics, borders cropped."""
-    rgb = cv2.undistort(np.asarray(Image.open(ppm_path).convert("RGB")), CAM, np.array(DIST))
-    return np.ascontiguousarray(rgb[CROP:FULL_H - CROP, CROP:FULL_W - CROP])
 
 
 # shortcut: the PNGs do not record CAM / DIST / CROP; if those change, delete <data root>/nyu/rect/ and regenerate.

@@ -9,7 +9,9 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
 
 ## 0. Prerequisites, decisions and common setup
 - [x] **Step-3 decoder loss agreed** (28/11; it replaces option A, "photometric for all", and option B, "GT depth on the labelled frames only")
-  - [x] FlexDepth-Nano and BoRe-Depth: photometric self-supervised loss on NYU raw / KITTI raw triplets (`loss: photometric`)
+  - [x] FlexDepth-Nano: photometric self-supervised loss on NYU raw / KITTI raw triplets (`loss: photometric`)
+  - [x] BoRe-Depth: stage 1 of its paper, `L_view + L_geo + L_bnd` with Depth Anything V2 pseudo-depth (`loss: bore`, 14/12; stage 2 not reproducible: unreleased MPViT segmentation encoder)
+  - [ ] Pseudo-depth for `loss: bore` on the lab (same `make_pseudo_depth.py` run as ZipDepth: NYU and KITTI triplet targets are already done)
   - [x] ZipDepth-Base: its own `ZipDepthLoss` on Depth Anything V2 Large pseudo-depth, as in its original distillation (`loss: zipdepth`, PR #4)
   - [x] Ground-truth `silog` kept as a reference only
 - [x] **Test sets and unified evaluation protocol**
@@ -17,6 +19,7 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
   - [x] Metrics after *median scaling* and after *scale-and-shift*
 - [x] **Training data lists** (in `<data root>/splits/`)
   - [x] NYU raw: 24,863 train triplets, ~5% of the non-test scenes held out for validation
+  - [ ] NYU validation pairs (14/12, SC-DepthV3 style): raw Kinect depth projected on the rectified RGB, `python -m data.download.nyu val-pairs` (CPU), then copy `nyu/rect*` and the list to the GTX SSD
   - [x] KITTI raw: 27,154 train triplets (109 drives), 14 validation drives, 28 Eigen test drives excluded; leak-checked on 28/11
 - [x] **Common trainer** (based on FlexDepth)
   - [x] Remove the method-specific heuristics

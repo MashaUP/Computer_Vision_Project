@@ -479,3 +479,19 @@ def test_lejepa_arm_recalibrates_bn_only_with_bn_lists(joint_roots, capsys):
     assert "re-estimated on 2 batches" in capsys.readouterr().out
     Trainer(RunConfig(name="lj_nobn", **common))
     assert "re-estimated" not in capsys.readouterr().out
+
+
+def test_select_best_keeps_the_epoch_with_the_lowest_val_abs_rel(roots):
+    _, runs = roots
+    kw = dict(task="finetune", model="meter", variant="xxs", dataset="nyu", train_list="pairs.txt", init="random",
+              bn_list="frames.txt", bn_recal_batches=1, epochs=3, warmup_epochs=1, image_size=[128, 192], batch_size=2,
+              num_workers=0, max_steps_per_epoch=1, device="cpu")
+    with pytest.raises(ValueError, match="select_best needs a val_list"):
+        Trainer(RunConfig(name="nobest", select_best=True, **kw))
+    Trainer(RunConfig(name="best", val_list="pairs.txt", select_best=True, **kw)).fit()
+    rows = list(csv.DictReader(open(runs / "best/metrics.csv")))
+    best = min(range(3), key=lambda i: float(rows[i]["val_abs_rel"])) + 1
+    assert (runs / "best/best_epoch.txt").read_text().strip() == str(best)
+    model_pt = torch.load(runs / "best/model.pt", weights_only=True)
+    epoch_pt = torch.load(runs / f"best/model_epoch{best:03d}.pt", weights_only=True)
+    assert all(torch.equal(model_pt[k], epoch_pt[k]) for k in model_pt)

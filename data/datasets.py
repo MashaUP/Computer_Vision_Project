@@ -39,7 +39,7 @@ def _nyu_scene(tokens: list[str]) -> str | None:
     from data.download.nyu import scene_id
 
     first = Path(tokens[0])
-    if first.name.startswith("r-") and first.suffix == ".ppm":
+    if first.name.startswith("r-") and first.suffix in (".ppm", ".png"):    # raw frame or its rectified PNG
         return scene_id(first.parent.name)
     if len(tokens) >= 3 and "/" not in tokens[2]:
         return scene_id(tokens[2])
@@ -353,15 +353,26 @@ class PseudoDepthList(Dataset):
 
 
 class TripletList(Dataset):
-    """(prev, target, next) RGB triplets for self-supervised photometric fine-tuning."""
+    """(prev, target, next) RGB triplets for self-supervised photometric fine-tuning.
 
-    def __init__(self, list_file, root, size, dataset: str, train: bool = True):
+    With ``teacher`` the item also carries ``pd``, the pseudo-depth of the target frame (``loss: bore``), resized and
+    flipped with the frames."""
+
+    def __init__(self, list_file, root, size, dataset: str, train: bool = True, teacher: str | None = None):
         if dataset not in NORM_INTRINSICS:
             raise ValueError(f"unknown dataset {dataset!r}")
         self.items = read_list(list_file)
         self.root, self.size, self.dataset, self.train = Path(root), tuple(size), dataset, train
         self._jitter = ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1)
+        self.teacher = teacher
         check_rect(self.root, [r for it in self.items for r in it[:3]], dataset, list_file)
+        if teacher:
+            missing = [t for t in (target_frame(it[:3]) for it in self.items)
+                       if not pseudo_depth_path(self.root, teacher, t).exists()]
+            if missing:
+                raise FileNotFoundError(
+                    f"{len(missing)}/{len(self.items)} frames of {list_file} have no {teacher} pseudo-depth "
+                    f"(first: {pseudo_depth_path(self.root, teacher, missing[0])}); run scripts/make_pseudo_depth.py")
 
     def __len__(self):
         return len(self.items)
@@ -385,8 +396,11 @@ class TripletList(Dataset):
             dtype=torch.float32,
         )
 
+        pd = (resize(load_pseudo_depth(pseudo_depth_path(self.root, self.teacher, target_rel)), self.size)
+              if self.teacher else None)
         if self.train and random.random() < 0.5:
             prev, target, nxt = prev.flip(-1), target.flip(-1), nxt.flip(-1)
+            pd = pd.flip(-1) if pd is not None else None
             K[0, 2] = w - K[0, 2]
 
         if self.train and random.random() < 0.5:
@@ -397,6 +411,7 @@ class TripletList(Dataset):
 
         inv_K = torch.linalg.inv(K)
         return {
+            **({"pd": pd} if pd is not None else {}),
             "prev_aug": prev_aug,
             "target_aug": target_aug,
             "next_aug": next_aug,
