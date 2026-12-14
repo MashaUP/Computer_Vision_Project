@@ -7,7 +7,8 @@ import torch
 from PIL import Image
 
 from sota.loader import BaselineNotAvailable
-from training.bore_loss import BoReLoss, boundary_loss, depth_consistency, project
+from training.bore_loss import BoReLoss, boundary_loss, depth_consistency, pd_to_depth, project
+from training.scdepth_losses import EdgeguidedNormalRankingLoss, depth_to_normals
 from training.trainer import RunConfig, Trainer
 
 
@@ -26,14 +27,62 @@ def test_geometric_consistency_is_zero_for_the_same_depth_and_identity_pose():
     assert depth_consistency(d_proj, d_interp * 2).mean() == pytest.approx(1 / 3, abs=1e-5)   # |1 - 2| / (1 + 2)
 
 
-def test_boundary_loss_is_zero_for_an_affine_pseudo_depth_and_positive_otherwise():
+def test_normals_of_a_plane_are_constant_and_unit_length():
+    h, w = 24, 32
+    K = _K(2, h, w)[:, :3, :3]
+    ys, xs = torch.meshgrid(torch.arange(h, dtype=torch.float32), torch.arange(w, dtype=torch.float32), indexing="ij")
+    depth = (1.0 / (0.25 + 0.002 * xs + 0.001 * ys)).expand(2, 1, h, w).contiguous()   # a plane: 1/Z is linear in the pixel
+    n = depth_to_normals(depth, K)
+    assert n.shape == (2, 3, h, w) and torch.allclose(n.norm(dim=1), torch.ones(2, h, w), atol=1e-5)
+    assert (n - n.mean((2, 3), keepdim=True)).abs().max() < 1e-3                # constant over the plane, border included
+    assert (n - depth_to_normals(depth.clone().requires_grad_(True), K)).abs().max() < 1e-5   # deterministic
+    flat = depth_to_normals(torch.full((1, 1, h, w), 3.0), K[:1])               # fronto-parallel plane: n = (0, 0, +-1)
+    assert flat[:, :2, 2:-2, 2:-2].abs().max() < 1e-5 and flat[:, 2, 2:-2, 2:-2].abs().min() > 0.999
+
+
+def test_pd_to_depth_recovers_depth_from_affine_inverse_depth_and_is_positive():
     torch.manual_seed(0)
-    pd = torch.rand(2, 1, 32, 40)
-    depth = 1.0 / (3.0 * pd + 0.5)                          # predicted inverse depth = affine(PD)
-    loss, l_normal, l_edge = boundary_loss(depth, pd)
-    assert loss.item() < 1e-4 and l_normal.item() < 1e-5 and l_edge.item() < 1e-3
-    other, _, _ = boundary_loss(1.0 / (torch.rand(2, 1, 32, 40) + 0.5), pd)
-    assert other.item() > 100 * loss.item() + 1e-3
+    depth = torch.rand(2, 1, 20, 30) * 5 + 0.5
+    pd = (1.0 / depth - 0.1) / 2.0                                    # affine-invariant inverse depth (can be negative)
+    assert torch.allclose(pd_to_depth(pd, depth, 0.1, 10.0), depth, rtol=1e-3)
+    out = pd_to_depth(torch.randn(2, 1, 20, 30) * 50, depth, 0.1, 10.0)
+    assert out.min() >= 0.1 - 1e-6 and out.max() <= 10.0 + 1e-6 and torch.isfinite(out).all()
+
+
+def test_boundary_loss_is_zero_for_a_pseudo_depth_equal_up_to_scale_and_shift():
+    torch.manual_seed(0)
+    h, w = 40, 48
+    K = _K(2, h, w)
+    img = torch.rand(2, 3, h, w)
+    depth = torch.rand(2, 1, h, w) * 4 + 1.0
+    pd = 3.0 / depth + 0.7                                            # PD is an affine function of the inverse depth
+    loss, l_normal, l_rank = boundary_loss(depth, pd, K, img, EdgeguidedNormalRankingLoss(), 0.1, 100.0)
+    assert loss.item() < 1e-4 and l_normal.item() < 1e-4 and l_rank.item() < 1e-4
+
+
+def test_boundary_loss_is_bounded_and_finite_on_random_inputs():
+    torch.manual_seed(1)
+    h, w = 40, 48
+    K = _K(2, h, w)
+    rank = EdgeguidedNormalRankingLoss()
+    for _ in range(3):
+        depth = (torch.rand(2, 1, h, w) * 99 + 0.1).requires_grad_(True)
+        loss, l_normal, l_rank = boundary_loss(depth, torch.rand(2, 1, h, w), K, torch.rand(2, 3, h, w), rank, 0.1, 100.0)
+        assert torch.isfinite(loss) and 0 < l_normal.item() <= 2.0 and 0 <= l_rank.item() <= 1.0 + 1e-6
+        assert loss.item() <= 0.1 * 2.0 + 0.1 * 1.0
+        loss.backward()
+        assert torch.isfinite(depth.grad).all() and depth.grad.abs().sum() > 0
+
+
+def test_normal_ranking_loss_runs_on_cpu_and_needs_no_gradient_on_the_target():
+    torch.manual_seed(2)
+    h, w = 32, 40
+    K = _K(1, h, w)[:, :3, :3]
+    pseudo = torch.rand(1, 1, h, w) * 3 + 1
+    img = torch.rand(1, 3, h, w)
+    n_in = depth_to_normals((torch.rand(1, 1, h, w) * 3 + 1).requires_grad_(True), K)
+    out = EdgeguidedNormalRankingLoss()(pseudo, img, n_in, depth_to_normals(pseudo, K))
+    assert out.ndim == 0 and torch.isfinite(out) and out.item() > 0
 
 
 def test_bore_loss_terms_and_gradients():
@@ -44,6 +93,7 @@ def test_bore_loss_terms_and_gradients():
     depths = tuple((torch.rand(2, 1, h, w) * 5 + 0.5).requires_grad_(True) for _ in range(3))
     out = crit(depths, f[0], f[1], f[2], f[0], f[1], f[2], K, torch.linalg.inv(K), torch.rand(2, 1, h, w))
     assert out["loss"].item() == pytest.approx((out["view"] + out["geo"] + out["bnd"]).item(), rel=1e-5)
+    assert out["bnd"].item() == pytest.approx(0.1 * (out["normal_l1"] + out["normal_rank"]).item(), rel=1e-5)
     out["loss"].backward()
     assert all(d.grad is not None and d.grad.abs().sum() > 0 for d in depths)        # prev / next depth via L_geo
     assert any(p.grad is not None for p in crit.pose_net.parameters())
@@ -104,6 +154,7 @@ def test_bore_configs_load_and_use_imagenet_normalisation():
     for ds in ("nyu", "kitti"):
         c = RunConfig.from_yaml(f"configs/runs/finetune_bore_{ds}.yaml")
         assert c.loss == "bore" and c.model == "bore" and c.epochs == 100 and c.lr == 1e-4 and c.bn_lists
+        assert c.max_steps_per_epoch == 1000 and c.batch_size == (8 if ds == "nyu" else 4) and c.select_best
         assert c.image_size == ([256, 320] if ds == "nyu" else [256, 832])
     try:
         from models.baselines import BoReDepth

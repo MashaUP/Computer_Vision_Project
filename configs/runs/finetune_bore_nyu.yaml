@@ -1,7 +1,7 @@
 # BoRe-Depth, nyu, stage 1 of its paper (arXiv 2511.04388 III, IV-A2): L = L_view + L_geo + L_bnd (training/bore_loss.py),
 # 100 epochs, lr 1e-4, image size 256 x 320 (get_size of sota/bore_depth/configs/configs.py), depth range 0.1 / 10 m.
-# Not given by the paper, taken from SC-Depth (sc_depth_pl, SC_Depth.py: Adam, constant lr, no clipping, no weight decay):
-# optimizer, scheduler (StepLR with gamma 1 = constant), grad_clip 0. Batch 8 (a triplet is 3 forwards): ours, tune on the lab.
+# Not given by the paper, taken from SC-Depth / SC-DepthV3 (sc_depth_pl: Adam, constant lr, no clipping, no weight decay):
+# optimizer, scheduler (StepLR with gamma 1 = constant), grad_clip 0, epoch size 1000 steps (epoch_size) and batch 8 (configs/v3/nyu.txt).
 # Stage 2 (semantic loss with an unreleased MPViT segmentation encoder) is not reproduced: docs/protocol.md.
 # The encoder is our init (frozen; freeze_encoder: false = the unfrozen ablation).
 # Pseudo-depth PD (Depth Anything V2 Large) for L_bnd: scripts/make_pseudo_depth.py on the same triplet list.
@@ -28,6 +28,7 @@ scheduler_step_size: 1000
 scheduler_gamma: 1.0
 grad_clip: 0
 batch_size: 8
+max_steps_per_epoch: 1000   # epoch size 1000 steps, as SC-DepthV3 (epoch_size = 1000); validation + select_best at every cut epoch
 epochs: 100
 seed: 0
 # BatchNorm (protocol 9/12): both arms re-estimate the statistics on the same joint pre-training frames (same list, size

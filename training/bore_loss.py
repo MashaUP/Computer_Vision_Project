@@ -5,14 +5,11 @@
   image are dropped, and the error is weighted by ``1 - D_diff`` (the geometric consistency mask, no gradient).
 * ``L_geo``: SC-Depth geometric consistency (Bian et al. 2019): the target depth projected into the source camera,
   ``D_proj``, against the source depth sampled at that pixel, ``D_interp``: ``D_diff = |D_proj - D_interp| / (D_proj +
-  D_interp)``, averaged over the valid pixels.
-* ``L_bnd = 0.1 f(normals of D, normals of PD) + 0.1 f(Sobel edges of D, Sobel edges of PD)``, PD = Depth Anything V2
-  pseudo-depth. The paper does not define ``f``: here normals use ``1 - cos`` and edges the L1 distance. PD is a relative
-  inverse depth (no scale, no shift), so both maps are brought to the same affine-free form first: the inverse of the
-  predicted depth and PD are each normalised by their median and mean absolute deviation (as MiDaS / ZipDepth), then
-  treated as a height field (``n ~ (-dz/dx, -dz/dy, 1)``, Sobel 3 x 3, the image side as unit length). It is zero when the
-  predicted inverse depth is an affine function of PD. SC-DepthV3's normal loss needs metric depth and intrinsics for
-  both maps, which a relative PD does not give.
+  D_interp)``, averaged over the valid pixels. Weight 1 (paper Eq. 8), not SC-DepthV3's 0.1.
+* ``L_bnd`` (Eq. 7, theta = vartheta = 0.1), as SC-DepthV3 (``training/scdepth_losses.py``): ``0.1 * |n(D) - n(PD)|_1 +
+  0.1 * normal ranking loss``, ``n`` the unit normals computed from the intrinsics, PD the Depth Anything V2 pseudo-depth
+  turned into depth (``pd_to_depth``). SC-DepthV3's mask ranking term is left out: BoRe names two terms only. Both
+  terms are bounded (unit vectors).
 * No smoothness term (the paper has none).
 
 The pose network is the Monodepth2 ResNet-18 one of ``training.photometric`` (BoRe's own ``PoseNet`` downloads its
@@ -24,9 +21,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from evaluation.metrics import MIN_DEPTH
 from training.photometric import PoseNet, photometric_error, transformation_from_parameters
-
-_SOBEL = torch.tensor([[-1.0, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]]) / 8.0
+from training.scdepth_losses import EdgeguidedNormalRankingLoss, depth_to_normals
 
 
 def project(depth: torch.Tensor, src_depth: torch.Tensor, src: torch.Tensor, T: torch.Tensor, K: torch.Tensor,
@@ -58,48 +55,43 @@ def depth_consistency(d_proj: torch.Tensor, d_interp: torch.Tensor) -> torch.Ten
     return ((d_proj - d_interp).abs() / (d_proj + d_interp).clamp(min=1e-7)).clamp(0, 1)
 
 
-def normalise(z: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
-    """Per-image ``(z - median) / mean|z - median|``: invariant to the scale and shift of ``z`` (scale > 0)."""
-    flat = z.flatten(1)
-    med = flat.median(1).values.view(-1, 1, 1, 1)
-    spread = (z - med).abs().mean((1, 2, 3), keepdim=True)
-    return (z - med) / (spread + eps)
+def pd_to_depth(pd: torch.Tensor, depth: torch.Tensor, min_depth: float, max_depth: float) -> torch.Tensor:
+    """Depth Anything V2 output is affine-invariant inverse depth: fit ``s * pd + t ~ 1 / D`` per image, then ``1 / (.)``."""
+    pd, inv = pd.float(), 1.0 / depth.detach().float()                       # D detached: PD is a target, not a path
+    valid = ((depth > min_depth * 1.001) & (depth < max_depth * 0.999)).float()   # clamped (saturated) pixels do not count
+    n = valid.sum((1, 2, 3), keepdim=True).clamp(min=1.0)
+    m_p, m_i = (pd * valid).sum((1, 2, 3), keepdim=True) / n, (inv * valid).sum((1, 2, 3), keepdim=True) / n
+    s = ((pd - m_p) * (inv - m_i) * valid).sum((1, 2, 3), keepdim=True) / (
+        ((pd - m_p) ** 2 * valid).sum((1, 2, 3), keepdim=True) + 1e-8)
+    inv_pd = (s * (pd - m_p) + m_i).clamp(1.0 / max_depth, 1.0 / min_depth)  # positive, so the inverse is a depth
+    return 1.0 / inv_pd
 
 
-def slopes(z: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Sobel 3 x 3 slopes of a height field in units of the image side (so they are O(1), not O(1 / pixels))."""
-    k = _SOBEL.to(z.device, z.dtype)
-    zp = F.pad(z, (1, 1, 1, 1), mode="replicate")
-    gx = F.conv2d(zp, k.view(1, 1, 3, 3))
-    gy = F.conv2d(zp, k.t().contiguous().view(1, 1, 3, 3))
-    side = 0.5 * (z.shape[-2] + z.shape[-1])
-    return gx * side, gy * side
-
-
-def boundary_loss(depth: torch.Tensor, pd: torch.Tensor, w_normal: float = 0.1, w_edge: float = 0.1):
-    """``w_normal * (1 - cos)`` of the normals + ``w_edge * L1`` of the Sobel edge magnitudes, ``depth`` vs ``pd``."""
-    z_d = normalise(1.0 / depth.float().clamp(min=1e-3))
-    z_p = normalise(pd.float())
-    dx, dy = slopes(z_d)
-    px, py = slopes(z_p)
-    n_d = F.normalize(torch.cat([-dx, -dy, torch.ones_like(dx)], 1), dim=1)
-    n_p = F.normalize(torch.cat([-px, -py, torch.ones_like(px)], 1), dim=1)
-    l_normal = (1.0 - (n_d * n_p).sum(1)).mean()
-    l_edge = ((dx ** 2 + dy ** 2 + 1e-8).sqrt() - (px ** 2 + py ** 2 + 1e-8).sqrt()).abs().mean()
-    return w_normal * l_normal + w_edge * l_edge, l_normal, l_edge
+def boundary_loss(depth: torch.Tensor, pd: torch.Tensor, K: torch.Tensor, img: torch.Tensor, ranking,
+                  min_depth: float, max_depth: float, w_normal: float = 0.1, w_rank: float = 0.1):
+    """``w_normal * |n(D) - n(PD)|_1 + w_rank * normal ranking``; returns ``(loss, normal_l1, normal_rank)``."""
+    pd_depth = pd_to_depth(pd, depth, min_depth, max_depth)
+    K3 = K[:, :3, :3].float()
+    n_d, n_p = depth_to_normals(depth.float(), K3), depth_to_normals(pd_depth, K3)
+    l_normal = (n_d - n_p).abs().mean()
+    l_rank = ranking(pd_depth, img.float(), n_d, n_p)
+    return w_normal * l_normal + w_rank * l_rank, l_normal, l_rank
 
 
 class BoReLoss(nn.Module):
     """``L_view + L_geo + L_bnd`` on the depth of the three frames of a triplet and the target's pseudo-depth."""
 
-    def __init__(self, w_view: float = 1.0, w_geo: float = 1.0, w_bnd: float = 1.0, pose_pretrained: bool = True):
+    def __init__(self, w_view: float = 1.0, w_geo: float = 1.0, w_bnd: float = 1.0, pose_pretrained: bool = True,
+                 min_depth: float = MIN_DEPTH, max_depth: float = 100.0):
         super().__init__()
+        self.min_depth, self.max_depth = float(min_depth), float(max_depth)
+        self.ranking = EdgeguidedNormalRankingLoss()
         self.pose_net = PoseNet(pretrained=pose_pretrained)
         self.w_view, self.w_geo, self.w_bnd = float(w_view), float(w_geo), float(w_bnd)
 
     def forward(self, depths: tuple[torch.Tensor, torch.Tensor, torch.Tensor], prev_aug, target_aug, next_aug,
                 prev, target, nxt, K, inv_K, pd) -> dict[str, torch.Tensor]:
-        """``depths`` = (prev, target, next) depth ``(B, 1, H, W)`` at the image size; ``pd`` the target's pseudo-depth."""
+        """``depths`` = (prev, target, next) depth ``(B, 1, H, W)`` at the image size; ``pd`` the target's pseudo-depth (relative inverse depth)."""
         d_prev, d_tgt, d_next = (d.float() for d in depths)
         aa_p, t_p = self.pose_net(prev_aug, target_aug)
         aa_n, t_n = self.pose_net(target_aug, next_aug)
@@ -113,6 +105,6 @@ class BoReLoss(nn.Module):
             view = view + (diff * (1.0 - d_diff).detach() * keep).sum() / keep.sum().clamp(min=1.0)
             geo = geo + (d_diff * valid).sum() / valid.sum().clamp(min=1.0)
         view, geo = view / 2, geo / 2
-        bnd, l_normal, l_edge = boundary_loss(d_tgt, pd)
+        bnd, l_normal, l_rank = boundary_loss(d_tgt, pd, K, target_aug, self.ranking, self.min_depth, self.max_depth)
         loss = self.w_view * view + self.w_geo * geo + self.w_bnd * bnd
-        return {"loss": loss, "view": view, "geo": geo, "bnd": bnd}
+        return {"loss": loss, "view": view, "geo": geo, "bnd": bnd, "normal_l1": l_normal, "normal_rank": l_rank}

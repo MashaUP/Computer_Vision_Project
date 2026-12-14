@@ -120,7 +120,7 @@ class RunConfig:
     log_every: int = 50
     val_every: int = 1                     # validate every N epochs (and always after the last one)
     select_best: bool = False              # finetune: model.pt = the epoch with the lowest val abs_rel (needs val_list)
-    max_steps_per_epoch: int | None = None  # pilot runs: cut every epoch short
+    max_steps_per_epoch: int | None = None  # cut every epoch short: pilot runs, or a fixed epoch size (BoRe / SC-DepthV3: 1000 steps)
 
     @classmethod
     def from_yaml(cls, path: str | Path, overrides: dict | None = None) -> "RunConfig":
@@ -432,7 +432,7 @@ class Trainer:
             self.params = [p for p in list(self.model.decoder_parameters()) + list(self.criterion.parameters())
                            if p.requires_grad]
         elif cfg.loss == "bore":
-            self.criterion = BoReLoss(pose_pretrained=cfg.pose_pretrained).to(self.device)
+            self.criterion = BoReLoss(pose_pretrained=cfg.pose_pretrained, max_depth=self.range_max).to(self.device)
             self.params = [p for p in list(self.model.decoder_parameters()) + list(self.criterion.parameters())
                            if p.requires_grad]
         elif cfg.loss == "zipdepth":
