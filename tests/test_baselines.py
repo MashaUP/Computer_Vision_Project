@@ -76,3 +76,22 @@ def test_flexdepth_has_no_nan_after_construction():
         m = build_model("flexdepth")
         bad = [n for n, t in [*m.named_parameters(), *m.named_buffers()] if not torch.isfinite(t).all()]
         assert not bad, bad[:3]
+
+
+def test_bore_grad_checkpointing_gives_the_same_gradients():
+    try:
+        a, b = build_model("bore"), build_model("bore")
+    except BaselineNotAvailable as e:
+        pytest.skip(str(e))
+    b.load_state_dict(a.state_dict())
+    b.enable_grad_checkpointing()
+    assert a.state_dict().keys() == b.state_dict().keys()
+    x = torch.rand(2, 3, 64, 64)
+    grads = []
+    for m in (a, b):
+        m.train()
+        torch.manual_seed(0)
+        sum(f.float().pow(2).mean() for f in m.encode(x)).backward()
+        grads.append([p.grad for p in m.encoder.parameters() if p.grad is not None])
+    assert len(grads[0]) == len(grads[1]) > 0
+    assert all(torch.allclose(g, h, atol=1e-6, rtol=1e-4) for g, h in zip(*grads))

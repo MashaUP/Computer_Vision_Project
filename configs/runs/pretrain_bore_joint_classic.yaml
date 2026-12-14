@@ -16,6 +16,7 @@ train_lists:
   kitti: splits/kitti_raw_frames.txt
 image_size: [288, 384]      # 4:3, as the NYU frames
 batch_size: 64              # even: half NYU, half KITTI
+grad_checkpoint: true       # MPViT at batch 64 does not fit otherwise; same gradients, ~30% slower
 grad_clip: 0.0              # required by the classic recipe (official: no clipping)
 num_workers: 4
 seed: 0

@@ -120,6 +120,7 @@ class RunConfig:
     log_every: int = 50
     val_every: int = 1                     # validate every N epochs (and always after the last one)
     select_best: bool = False              # finetune: model.pt = the epoch with the lowest val abs_rel (needs val_list)
+    grad_checkpoint: bool = False          # BoRe only: recompute the MPViT stages in backward (fits batch 64, ~30% slower)
     max_steps_per_epoch: int | None = None  # cut every epoch short: pilot runs, or a fixed epoch size (BoRe / SC-DepthV3: 1000 steps)
 
     @classmethod
@@ -277,6 +278,10 @@ class Trainer:
             raise ValueError(f"precision must be auto or fp32, got {cfg.precision!r}")
         self.precision = "fp32" if cfg.precision == "fp32" else precision_for(self.device)
         self.model = build_model(cfg.model, cfg.variant).to(self.device)
+        if cfg.grad_checkpoint:
+            if not hasattr(self.model, "enable_grad_checkpointing"):
+                raise ValueError(f"grad_checkpoint is only implemented for bore, got {cfg.model!r}")
+            self.model.enable_grad_checkpointing()
         self.cap = CAPS.get(cfg.dataset)       # None for the joint pre-training (no depth there)
         self.range_max = cfg.train_max_depth or self.cap   # depth at disparity 0 of a sigmoid decoder (metrics are capped at self.cap)
         self.stage, self.stage2, self.teachers, self._first_n = 1, None, None, None

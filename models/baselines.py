@@ -205,6 +205,20 @@ class BoReDepth(DepthBaseline):
     def decode(self, feats, hw):
         return self.decoder(feats)[0]  # finest-scale depth
 
+    def enable_grad_checkpointing(self):
+        """Recompute each MPViT attention stage in the backward pass: same gradients, less memory, slower.
+
+        The stage forwards are wrapped on the instances (``sota/`` untouched, state-dict keys unchanged). The recompute
+        updates BatchNorm running statistics twice per step; harmless here, as fine-tuning re-estimates them (bn_lists).
+        """
+        from torch.utils.checkpoint import checkpoint
+
+        for stage in self.encoder.mhca_stages:
+            fwd = stage.forward
+            stage.forward = lambda *a, _f=fwd: (checkpoint(_f, *a, use_reentrant=False)
+                                                if torch.is_grad_enabled() else _f(*a))
+        return self
+
 
 class METER(DepthBaseline):
     """Phase-1 METER (``models/meter.py``) behind the same interface."""

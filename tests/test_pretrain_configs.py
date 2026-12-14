@@ -10,7 +10,7 @@ from training.trainer import RunConfig
 
 RUNS = Path(__file__).resolve().parent.parent / "configs" / "runs"
 EXPECTED = sorted((m, v) for m in ("flexdepth", "zipdepth", "bore") for v in ("classic", "dense"))
-MAY_DIFFER = {"name", "model", "variant", "recipe", "grad_clip"}
+MAY_DIFFER = {"name", "model", "variant", "recipe", "grad_clip", "grad_checkpoint"}
 
 
 def _cfg(model, variant):
