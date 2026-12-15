@@ -62,10 +62,10 @@ Loading (`models/public_weights.py`, strict, `weights_only=True`):
 
 ## Comparison with the original READMEs
 - **BoRe-Depth NYU:** matches. README: AbsRel 0.101, RMSE 0.429, δ1 0.883 / δ2 0.971 / δ3 0.993. Ours (`median`):
-  0.103, 0.433, 0.881 / 0.970 / 0.992. Their `test.py` uses the same protocol: median scaling, Eigen crop,
+  0.102, 0.431, 0.882 / 0.971 / 0.992 (ImageNet input normalisation, 14/12; 0.103 with the old 0.45 / 0.225). Their `test.py` uses the same protocol: median scaling, Eigen crop,
   cap 10 m (min 0.1 m instead of our 1e-3 m).
 - **BoRe-Depth KITTI:** does not match numerically. README: AbsRel 0.103, RMSE 4.323, δ1 0.889. Ours (`median`):
-  0.080, 3.669, 0.927. The alignment, the Garg crop and the 80 m cap are the same as their `test.py`. Their README
+  0.079, 3.523, 0.931 (ImageNet normalisation, 14/12). The alignment, the Garg crop and the 80 m cap are the same as their `test.py`. Their README
   does not say which KITTI test set it uses, and our 652-frame benchmark split with improved ground truth gives lower
   errors than raw LiDAR, so the two numbers are not directly comparable.
 - **FlexDepth-Nano KITTI:** does not match numerically, for the same reason as BoRe-Depth KITTI. README (KITTI
@@ -106,7 +106,6 @@ scripts/alcor/run.sh cpu eval_zip_kitti  python3 main.py eval-public --model zip
 > `eval-public --model flexdepth --dataset kitti` on the lab and `scripts/summarize_eval_public.py`. NYU and the other
 > models are not affected.
 
-> **BoRe-Depth to regenerate (14/12):** the wrapper normalised the input with mean 0.45 / std 0.225; the released BoRe-Depth
-> inference (`sota/bore_depth/datasets/transforms.py`) uses the ImageNet statistics, now used by `models/baselines.py`.
-> The BoRe-Depth NYU / KITTI rows were computed with the old normalisation: re-run `eval-public --model bore` on both datasets
-> and `scripts/summarize_eval_public.py` before quoting them.
+> **BoRe-Depth regenerated (14/12):** the wrapper used to normalise the input with mean 0.45 / std 0.225; the released
+> BoRe-Depth inference (`sota/bore_depth/datasets/transforms.py`) uses the ImageNet statistics, now used by
+> `models/baselines.py`. `bore_nyu.json` / `bore_kitti.json` and `summary.csv` were re-run on the lab with them (14/12).

@@ -110,6 +110,6 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 
 ## Open items
 - Step-3 loss: `photometric` (FlexDepth), `bore` (BoRe, configs `finetune_bore_{nyu,kitti}.yaml`, batch 8 to tune;
-  BoRe input is ImageNet-normalised since 14/12, so eval-public BoRe must be regenerated) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
+  BoRe input is ImageNet-normalised since 14/12, eval-public BoRe regenerated) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
   is trained with the decoder in both. Not yet run as a training job on GPU.
 - `make_views` takes ~65% of a training step on CPU; not measured on GPU yet.
