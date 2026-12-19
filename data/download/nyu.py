@@ -297,17 +297,27 @@ def cmd_triplets(args) -> int:
     return 0
 
 
+MIN_VAL_PIXELS = 1000   # a validation depth with fewer valid pixels in the Eigen crop is dropped (metrics need some)
+
+
 def _val_pair(job):
-    """Write the rectified RGB and the projected depth PNG of one validation frame; return its list line."""
+    """Write the rectified RGB and the projected depth PNG of one validation frame; return its list line, or None
+    when the depth has fewer than ``MIN_VAL_PIXELS`` valid pixels in the evaluation crop (Kinect dropout)."""
     import cv2
+    import numpy as np
+    import torch
 
     from data import nyu_projection as P
+    from evaluation.metrics import eval_mask
 
     root, rel, pgm = job
     rgb_png = root / "nyu" / "rect" / Path(rel).relative_to("nyu/raw").with_suffix(".png")
     depth_png = root / "nyu" / "rect_depth" / Path(rel).relative_to("nyu/raw").with_suffix(".png")
-    for dest, make in ((rgb_png, lambda: P.rectify(root / rel)),
-                       (depth_png, lambda: P.depth_png(P.read_raw_depth(pgm)))):
+    depth = (cv2.imread(str(depth_png), cv2.IMREAD_UNCHANGED) if depth_png.exists()
+             else P.depth_png(P.read_raw_depth(pgm)))
+    if int(eval_mask(torch.from_numpy(depth.astype(np.float32) / 1000.0), "nyu").sum()) < MIN_VAL_PIXELS:
+        return None
+    for dest, make in ((rgb_png, lambda: P.rectify(root / rel)), (depth_png, lambda: depth)):
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
             tmp = dest.with_name(dest.stem + ".tmp.png")
@@ -346,10 +356,13 @@ def cmd_val_pairs(args) -> int:
     if not jobs:
         raise SystemExit("no validation frame has a depth within the time gap")
     with cf.ProcessPoolExecutor(args.workers) as pool:
-        lines = list(pool.map(_val_pair, jobs, chunksize=16))
+        lines = [ln for ln in pool.map(_val_pair, jobs, chunksize=16) if ln]
+    if not lines:
+        raise SystemExit("no validation frame has enough valid depth pixels")
     out = splits_dir() / "nyu_raw_val_pairs.txt"
     out.write_text("\n".join(lines) + "\n")
-    print(f"{len(lines)} validation pairs from {len(val)} scenes (stride {args.stride}) -> {out}")
+    print(f"{len(lines)} validation pairs from {len(val)} scenes (stride {args.stride}; "
+          f"{len(jobs) - len(lines)} dropped, < {MIN_VAL_PIXELS} valid depth pixels) -> {out}")
     return 0
 
 

@@ -35,5 +35,8 @@ def test_scale_shift_alignment_removes_affine_inverse_depth(dataset):
 def test_crops_cover_the_expected_area():
     nyu = eval_mask(torch.full((480, 640), 5.0), "nyu")
     assert nyu.sum() == (471 - 45) * (601 - 41)
+    rect = eval_mask(torch.full((448, 608), 5.0), "nyu")          # rectified: same region shifted by 16 px, the
+    assert rect.sum() == (448 - 29) * (585 - 25)                    # bottom 7 rows of the crop lie outside the frame
+    assert rect[29, 25] and not rect[28, 25] and not rect[29, 24] and not rect[29, 585]
     kitti = eval_mask(torch.full((375, 1242), 20.0), "kitti")
     assert 0.5 * 375 * 1242 < kitti.sum() < 0.6 * 375 * 1242

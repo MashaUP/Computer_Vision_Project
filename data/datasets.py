@@ -121,6 +121,11 @@ def resize(x: torch.Tensor, size) -> torch.Tensor:
     return F.interpolate(x[None], size=tuple(size), mode="bilinear", align_corners=False, antialias=True)[0]
 
 
+def _resize_nearest(x: torch.Tensor, size) -> torch.Tensor:
+    """Nearest-neighbour resize: ZipDepth's training transforms treat the pseudo-depth as an albumentations mask."""
+    return F.interpolate(x[None], size=tuple(size), mode="nearest")[0]
+
+
 def random_aspect_crop(x: torch.Tensor, aspect_hw: float) -> torch.Tensor:
     """Largest crop of ``x`` (C, H, W) with height / width = ``aspect_hw``, at a random position.
 
@@ -239,8 +244,8 @@ NORM_INTRINSICS = {
 
 
 def frame_path(root: Path, rel: str, dataset: str) -> Path:
-    """File to read for a list entry: on NYU, the rectified PNG of a raw frame when it exists
-    (``nyu/rect/...``, written by ``scripts/train_flexdepth_nyu.py --make-png``), else the file itself."""
+    """File to read for a list entry: on NYU, the rectified PNG of a raw frame (``nyu/rect/...``, written by
+    ``scripts/train_flexdepth_nyu.py --make-png``), which must exist; else the file itself."""
     root = Path(root)
     if dataset == "nyu":
         p = Path(rel)
@@ -248,15 +253,15 @@ def frame_path(root: Path, rel: str, dataset: str) -> Path:
             png = (root / "nyu" / "rect" / p.relative_to("nyu/raw")).with_suffix(".png")
             if png.exists():
                 return png
-            if (root / "nyu" / "rect").is_dir():   # the cache is in use: a raw .ppm would have other geometry (and intrinsics)
-                raise FileNotFoundError(f"{png} missing: rectified NYU frames must cover every list "
-                                        "(scripts/train_flexdepth_nyu.py --make-png on that list)")
+            # never the raw .ppm: other geometry, while NORM_INTRINSICS and the pseudo-depth are those of the PNG
+            raise FileNotFoundError(f"{png} missing: rectified NYU frames must cover every list "
+                                    "(scripts/train_flexdepth_nyu.py --make-png on that list)")
     return root / rel
 
 
 def check_rect(root: Path, rels: list[str], dataset: str | None, list_file) -> None:
-    """Fail at construction (not hours into a run) when NYU frames lack their rectified PNG while ``nyu/rect`` is in use."""
-    if dataset != "nyu" or not (Path(root) / "nyu" / "rect").is_dir():
+    """Fail at construction (not hours into a run) when NYU raw frames lack their rectified PNG in ``nyu/rect``."""
+    if dataset != "nyu":
         return
     missing = [r for r in rels if not frame_path_exists(root, r)]
     if missing:
@@ -281,9 +286,16 @@ def pseudo_depth_path(root: Path, teacher: str, rel: str) -> Path:
     return (Path(root) / "pseudo_depth" / teacher / rel).with_suffix(".png")
 
 
-def load_pseudo_depth(path: Path) -> torch.Tensor:
-    """(1, H, W) relative inverse depth in [0, 1] (per-image scale, see the module docstring)."""
-    return torch.from_numpy(np.asarray(Image.open(path), dtype=np.float32) / 65535.0)[None]
+def load_pseudo_depth(path: Path, frame: torch.Tensor | None = None) -> torch.Tensor:
+    """(1, H, W) relative inverse depth in [0, 1] (per-image scale, see the module docstring).
+
+    With ``frame`` (the RGB it supervises, before any resize) the sizes must match: a pseudo-depth made from another
+    version of the frame (e.g. the raw NYU ``.ppm`` instead of its rectified PNG) would be silently misaligned."""
+    pd = torch.from_numpy(np.asarray(Image.open(path), dtype=np.float32) / 65535.0)[None]
+    if frame is not None and pd.shape[-2:] != frame.shape[-2:]:
+        raise ValueError(f"{path}: pseudo-depth {tuple(pd.shape[-2:])} but its frame is {tuple(frame.shape[-2:])}; "
+                         "regenerate it with scripts/make_pseudo_depth.py on the frames training reads")
+    return pd
 
 
 def _color_jitter(jitter: ColorJitter, frames: torch.Tensor) -> torch.Tensor:
@@ -309,7 +321,8 @@ class PseudoDepthList(Dataset):
     Reads the same list files as ``TripletList`` (the target frame of each triplet) or frame lists.
     RGB and pseudo-depth are resized to ``size``; ``train`` enables ZipDepth's own training augmentation
     (``zipdepth/data/transforms.py``): random crop after a resize or plain resize (p = 0.5 each), horizontal flip
-    (p = 0.5), channel shuffle and grayscale (p = 0.05 each, input only). Returns ``(rgb, pseudo_depth)``.
+    (p = 0.5), channel shuffle and grayscale (p = 0.05 each, input only); the pseudo-depth is resized with nearest
+    neighbours, as an albumentations mask. Returns ``(rgb, pseudo_depth)``.
     """
 
     def __init__(self, list_file, root, size, dataset: str, teacher: str = "dav2_vitl", train: bool = True):
@@ -329,7 +342,7 @@ class PseudoDepthList(Dataset):
     def __getitem__(self, i):
         rel = target_frame(self.items[i])
         rgb = load_rgb(frame_path(self.root, rel, self.dataset))
-        target = load_pseudo_depth(pseudo_depth_path(self.root, self.teacher, rel))
+        target = load_pseudo_depth(pseudo_depth_path(self.root, self.teacher, rel), frame=rgb)
         if not self.train:
             return resize(rgb, self.size), resize(target, self.size)
         # ZipDepth get_train_transforms: OneOf(shorter side -> max(h, w) + random crop, plain resize), flip 0.5,
@@ -338,11 +351,11 @@ class PseudoDepthList(Dataset):
         if random.random() < 0.5:
             s = max(h, w) / min(rgb.shape[-2:])
             big = (max(h, round(rgb.shape[-2] * s)), max(w, round(rgb.shape[-1] * s)))
-            rgb, target = resize(rgb, big), resize(target, big)
+            rgb, target = resize(rgb, big), _resize_nearest(target, big)
             y, x = random.randint(0, big[0] - h), random.randint(0, big[1] - w)
             rgb, target = rgb[:, y:y + h, x:x + w], target[:, y:y + h, x:x + w]
         else:
-            rgb, target = resize(rgb, self.size), resize(target, self.size)
+            rgb, target = resize(rgb, self.size), _resize_nearest(target, self.size)
         if random.random() < 0.5:
             rgb, target = rgb.flip(-1), target.flip(-1)
         if random.random() < 0.05:
@@ -383,7 +396,8 @@ class TripletList(Dataset):
     def __getitem__(self, i):
         prev_rel, target_rel, next_rel = self.items[i][:3]
         prev = self._load_frame(prev_rel)
-        target = self._load_frame(target_rel)
+        target_full = load_rgb(frame_path(self.root, target_rel, self.dataset))
+        target = resize(target_full, self.size)
         nxt = self._load_frame(next_rel)
 
         h, w = self.size
@@ -396,12 +410,12 @@ class TripletList(Dataset):
             dtype=torch.float32,
         )
 
-        pd = (resize(load_pseudo_depth(pseudo_depth_path(self.root, self.teacher, target_rel)), self.size)
-              if self.teacher else None)
+        pd = (resize(load_pseudo_depth(pseudo_depth_path(self.root, self.teacher, target_rel), frame=target_full),
+                     self.size) if self.teacher else None)
         if self.train and random.random() < 0.5:
             prev, target, nxt = prev.flip(-1), target.flip(-1), nxt.flip(-1)
             pd = pd.flip(-1) if pd is not None else None
-            K[0, 2] = w - K[0, 2]
+            K[0, 2] = w - 1 - K[0, 2]          # pixel x -> w - 1 - x (pixel centres at integers, align_corners=True)
 
         if self.train and random.random() < 0.5:
             # one jitter draw per frame, as FlexDepth / Monodepth2 do in practice (ColorJitter resamples on each call)

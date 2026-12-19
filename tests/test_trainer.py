@@ -112,10 +112,10 @@ def test_resume_in_the_middle_of_an_epoch(roots):
     assert len(rows) == 1 and rows[0]["step"] == "4"
 
 
-def test_finetune_val_every_and_bn_list(roots):
+def test_finetune_val_every(roots):
     _, runs = roots
     cfg = RunConfig(task="finetune", name="ft", model="meter", variant="xxs", dataset="nyu", train_list="pairs.txt",
-                    val_list="pairs.txt", bn_list="frames.txt", init="random", bn_recal_batches=1, epochs=2,
+                    val_list="pairs.txt", init="random", bn_recal_batches=1, epochs=2,
                     val_every=2, warmup_epochs=1, image_size=[128, 192], batch_size=2, num_workers=0,
                     max_steps_per_epoch=1, device="cpu")
     Trainer(cfg).fit()
@@ -282,14 +282,12 @@ def test_random_arm_bn_on_the_joint_frames(joint_roots, capsys):
                     batch_size=2, num_workers=0, max_steps_per_epoch=1, device="cpu")
     Trainer(cfg).fit()
     assert "re-estimated on 2 batches" in capsys.readouterr().out
-    with pytest.raises(ValueError, match="not both"):
-        Trainer(RunConfig(**{**cfg.__dict__, "name": "ft_both", "bn_list": "frames.txt"}))
 
 
 @pytest.mark.parametrize("freeze", [True, False])
 def test_finetune_frozen_or_unfrozen_encoder(roots, freeze):
     cfg = RunConfig(task="finetune", name=f"ft_freeze_{freeze}", model="meter", variant="xxs", dataset="nyu",
-                    train_list="pairs.txt", bn_list="frames.txt", init="random", bn_recal_batches=1, epochs=1,
+                    train_list="pairs.txt", init="random", bn_recal_batches=1, epochs=1,
                     warmup_epochs=1, image_size=[128, 192], batch_size=2, num_workers=0, max_steps_per_epoch=2,
                     device="cpu", freeze_encoder=freeze)
     tr = Trainer(cfg)
@@ -453,12 +451,13 @@ def test_public_range_flexdepth_kitti_is_100():
     assert PUBLIC_RANGE[("flexdepth", "kitti")] == 100.0 and ("flexdepth", "nyu") not in PUBLIC_RANGE
 
 
-def test_missing_rect_png_is_an_error_once_the_cache_is_in_use(tmp_path):
+def test_missing_rect_png_is_an_error_even_without_the_cache(tmp_path):
     from data.datasets import ImageList, frame_path
     raw = "nyu/raw/kitchen_0001/r-1.ppm"
     (tmp_path / "nyu/raw/kitchen_0001").mkdir(parents=True)
     (tmp_path / "list.txt").write_text(raw + "\n")
-    assert frame_path(tmp_path, raw, "nyu") == tmp_path / raw          # no cache at all: raw frame
+    with pytest.raises(FileNotFoundError, match="make-png"):            # no nyu/rect at all: never the raw frame
+        frame_path(tmp_path, raw, "nyu")
     (tmp_path / "nyu/rect").mkdir()
     with pytest.raises(FileNotFoundError, match="make-png"):
         frame_path(tmp_path, raw, "nyu")
@@ -484,7 +483,7 @@ def test_lejepa_arm_recalibrates_bn_only_with_bn_lists(joint_roots, capsys):
 def test_select_best_keeps_the_epoch_with_the_lowest_val_abs_rel(roots):
     _, runs = roots
     kw = dict(task="finetune", model="meter", variant="xxs", dataset="nyu", train_list="pairs.txt", init="random",
-              bn_list="frames.txt", bn_recal_batches=1, epochs=3, warmup_epochs=1, image_size=[128, 192], batch_size=2,
+              bn_recal_batches=1, epochs=3, warmup_epochs=1, image_size=[128, 192], batch_size=2,
               num_workers=0, max_steps_per_epoch=1, device="cpu")
     with pytest.raises(ValueError, match="select_best needs a val_list"):
         Trainer(RunConfig(name="nobest", select_best=True, **kw))

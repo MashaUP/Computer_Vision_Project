@@ -5,7 +5,7 @@
 * ``task: finetune``: step 3. The encoder is initialised (``random``, ``lejepa`` from a pre-training
   run, or ``public``), **frozen in eval mode**, and only the decoder is trained with the same
   procedure for every arm (``freeze_encoder: false``, ablation: the encoder is trained too, same lr). For ``random`` the BatchNorm statistics are first re-estimated on
-  the unlabelled frames of ``bn_list`` (without it, on the RGB column of ``train_list``).
+  the joint pre-training frames of ``bn_lists`` (without it, on the RGB column of ``train_list``).
   Step-3 loss (decided 28/11): the original loss of each model, i.e. ``photometric`` for FlexDepth
   and BoRe-Depth (self-supervised, frame triplets) and ``zipdepth`` for ZipDepth (``ZipDepthLoss``
   on Depth Anything V2 pseudo-depth, as in its original training); ``silog`` (ground truth) is a reference.
@@ -85,7 +85,6 @@ class RunConfig:
     pose_pretrained: bool = True           # photometric: ImageNet ResNet-18 init for PoseNet
     pseudo_teacher: str = "dav2_vitl"      # zipdepth, bore: folder of <data root>/pseudo_depth/ (scripts/make_pseudo_depth.py)
     bn_recal_batches: int = 200
-    bn_list: str | None = None             # random init: list of unlabelled frames for BatchNorm (default: train_list)
     bn_lists: dict[str, str] | None = None  # random init (protocol): the joint pre-training frames {nyu: ..., kitti: ...}
     bn_image_size: list[int] | None = None  # with bn_lists: the pre-training image_size (default: image_size)
     freeze_encoder: bool = True            # ablation (30/11): false trains the encoder too, same lr as the decoder
@@ -476,8 +475,6 @@ class Trainer:
         cfg = self.cfg
         if cfg.bn_lists:
             # same balanced NYU + KITTI frames (and crop) as the LeJEPA pre-training: the arms differ only in the weights
-            if cfg.bn_list:
-                raise ValueError("set bn_list or bn_lists, not both")
             for name, lst in cfg.bn_lists.items():
                 if name not in DEPTH_SCALE:
                     raise ValueError(f"bn_lists: unknown dataset {name!r} (expected nyu / kitti)")
@@ -488,10 +485,9 @@ class Trainer:
             loader = DataLoader(frames, batch_size=cfg.batch_size, sampler=sampler, num_workers=cfg.num_workers,
                                 worker_init_fn=seed_worker)
         else:
-            if cfg.bn_list is None:
-                print("[bn] warning: no bn_list, using the RGB frames of train_list (not unlabelled frames)")
-            check_list(_resolve(cfg.bn_list or cfg.train_list), cfg.dataset, "bn")
-            frames = ImageList(_resolve(cfg.bn_list or cfg.train_list), paths.data_root(), cfg.image_size, dataset=cfg.dataset)
+            print("[bn] warning: no bn_lists, using the RGB frames of train_list")
+            check_list(_resolve(cfg.train_list), cfg.dataset, "bn")
+            frames = ImageList(_resolve(cfg.train_list), paths.data_root(), cfg.image_size, dataset=cfg.dataset)
             frames.items = [it[:1] for it in frames.items]
             loader = DataLoader(frames, batch_size=cfg.batch_size, shuffle=True, num_workers=cfg.num_workers,
                                 worker_init_fn=seed_worker, generator=torch.Generator().manual_seed(cfg.seed))

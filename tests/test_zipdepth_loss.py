@@ -32,7 +32,8 @@ def test_target_frame_and_frame_path(tmp_path):
     assert target_frame(["a.png", "b.png", "c.png"]) == "b.png"
     assert target_frame(["a.png"]) == "a.png"
     raw = "nyu/raw/kitchen_0001/r-1.ppm"
-    assert frame_path(tmp_path, raw, "nyu") == tmp_path / raw          # no rectified PNG: the raw frame
+    with pytest.raises(FileNotFoundError, match="make-png"):            # no rectified PNG: an error, never the raw frame
+        frame_path(tmp_path, raw, "nyu")
     png = tmp_path / "nyu/rect/kitchen_0001/r-1.png"
     png.parent.mkdir(parents=True)
     png.touch()
@@ -160,3 +161,30 @@ def test_pseudo_depth_train_augmentation_keeps_rgb_and_target_aligned(tmp_path):
         rgb, target = ds[0]
         assert rgb.shape == (3, 32, 32) and target.shape == (1, 32, 32)
         assert (rgb[0] - target[0]).abs().max() < 0.02
+
+
+def test_pseudo_depth_is_resized_with_nearest_neighbours_in_training(tmp_path):
+    # ZipDepth's transforms resize the pseudo-depth as an albumentations mask: no new values appear
+    rgb = np.random.default_rng(0).integers(0, 256, (40, 56, 3), dtype=np.uint8)
+    (tmp_path / "frames").mkdir()
+    Image.fromarray(rgb).save(tmp_path / "frames/0_b.png")
+    pd = np.zeros((40, 56), np.uint16)
+    pd[:, 28:] = 65535                                               # a sharp step
+    p = pseudo_depth_path(tmp_path, "t", "frames/0_b.png")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(pd).save(p)
+    (tmp_path / "list.txt").write_text("frames/0_a.png frames/0_b.png frames/0_c.png\n")
+    ds = PseudoDepthList(tmp_path / "list.txt", tmp_path, (32, 48), "nyu", teacher="t", train=True)
+    for seed in range(10):
+        random.seed(seed)
+        _, target = ds[0]
+        assert set(target.unique().tolist()) <= {0.0, 1.0}
+
+
+def test_pseudo_depth_of_another_frame_size_is_refused(tmp_path):
+    # e.g. made from the raw 480 x 640 NYU frame while training reads the 448 x 608 rectified PNG
+    p = tmp_path / "pd.png"
+    Image.fromarray(np.zeros((480, 640), np.uint16)).save(p)
+    assert load_pseudo_depth(p, frame=torch.zeros(3, 480, 640)).shape == (1, 480, 640)
+    with pytest.raises(ValueError, match="regenerate"):
+        load_pseudo_depth(p, frame=torch.zeros(3, 448, 608))

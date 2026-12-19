@@ -1,6 +1,7 @@
 """Depth metrics for the comparison protocol, with the same crops, caps and alignment for every model.
 
-* Crops: Eigen crop on NYU (rows 45:471, cols 41:601 of 480x640, scaled to the GT size) and
+* Crops: Eigen crop on NYU (rows 45:471, cols 41:601 of 480x640, shifted by 16 px on a 448x608 rectified
+  frame, else scaled to the GT size) and
   Garg crop on KITTI; depth caps 10 m (NYU) and 80 m (KITTI), minimum 1e-3 m.
 * Alignment, applied per image before the metrics:
   - ``none``: metric prediction as is;
@@ -18,6 +19,7 @@ import torch
 
 CAPS = {"nyu": 10.0, "kitti": 80.0}
 MIN_DEPTH = 1e-3
+RECT_NYU = (448, 608)      # rectified NYU frames (data/nyu_projection.py): the validation ground truth
 METRICS = ("abs_rel", "sq_rel", "rmse", "rmse_log", "a1", "a2", "a3")
 
 
@@ -26,7 +28,9 @@ def eval_mask(gt: torch.Tensor, dataset: str) -> torch.Tensor:
     h, w = gt.shape[-2:]
     valid = (gt > MIN_DEPTH) & (gt < CAPS[dataset])
     crop = torch.zeros_like(valid)
-    if dataset == "nyu":
+    if dataset == "nyu" and (h, w) == RECT_NYU:   # rectified frame = 480 x 640 minus 16 px a side: same crop, shifted
+        crop[45 - 16:471 - 16, 41 - 16:601 - 16] = True
+    elif dataset == "nyu":
         crop[int(45 / 480 * h):int(471 / 480 * h), int(41 / 640 * w):int(601 / 640 * w)] = True
     elif dataset == "kitti":
         crop[int(0.40810811 * h):int(0.99189189 * h), int(0.03594771 * w):int(0.96405229 * w)] = True

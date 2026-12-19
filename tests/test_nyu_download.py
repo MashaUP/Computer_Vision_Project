@@ -165,3 +165,19 @@ def test_triplets_split_scenes_and_skip_gaps(tmp_path, monkeypatch):
     # held scene: targets 10, 20, 30, minus 20 and 30 (frame 30 truncated) -> 1; kept scene: only the target whose
     # sources stay on one side of the jump
     assert len(valt) == 1 and len(train) == 1
+
+
+def test_val_pair_drops_a_frame_without_valid_depth(tmp_path):
+    # a Kinect dropout would leave depth_metrics with an empty mask and stop the validation
+    import cv2
+
+    rel = "nyu/raw/office_0001/r-1.ppm"
+    rgb = tmp_path / "nyu/rect/office_0001/r-1.png"
+    depth = tmp_path / "nyu/rect_depth/office_0001/r-1.png"
+    for p in (rgb, depth):
+        p.parent.mkdir(parents=True)
+    cv2.imwrite(str(rgb), np.zeros((448, 608, 3), np.uint8))
+    cv2.imwrite(str(depth), np.zeros((448, 608), np.uint16))
+    assert nyu._val_pair((tmp_path, rel, None)) is None
+    cv2.imwrite(str(depth), np.full((448, 608), 2000, np.uint16))
+    assert nyu._val_pair((tmp_path, rel, None)) == "nyu/rect/office_0001/r-1.png nyu/rect_depth/office_0001/r-1.png"
