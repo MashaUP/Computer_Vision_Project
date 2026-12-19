@@ -50,10 +50,28 @@ so LeJEPA gains are compared **within** each model, not across models.
      its own `ZipDepthLoss` (SSI after median/MAD normalisation + 4-scale gradient matching, weights 1 / 2)
      on Depth Anything V2 Large pseudo-depth, as in its original distillation (`loss: zipdepth`;
      targets from `scripts/make_pseudo_depth.py`, on the middle frames of the same triplet lists).
-     ZipDepth follows its original recipe where possible (`configs/runs/finetune_zipdepth_{nyu,kitti}.yaml`, 7/12):
-     AdamW lr 1e-3 wd 0.05, OneCycleLR per step (pct 0.05, div 25 / 1000), batch 96, gradient clipping 1.0, and its
-     augmentation (random crop or resize, flip, channel shuffle / grayscale at 0.05, no colour jitter). Not followed:
-     its 384x384 input (same size as the other models), its 5 epochs on 14.1 M images, bf16 (fp16 autocast on Volta+).
+     ZipDepth follows its **released code** (`sota/zipdepth` @ 91f3fd2: `configs/default.json`, `scripts/train.py`,
+     `zipdepth/training/trainer.py`, `zipdepth/data/transforms.py`; `configs/runs/finetune_zipdepth_{nyu,kitti}.yaml`,
+     7/12): AdamW lr 1e-3 wd 0.05, OneCycleLR per step (pct 0.05, div 25 / 1000, cosine), batch 96, gradient clipping
+     1.0, and its augmentation (random crop after a shorter-side resize or plain resize, p = 0.5 each; flip 0.5; channel
+     shuffle and grayscale at 0.05; no colour jitter; pseudo-depth resized with nearest neighbours). Not followed: its
+     384x384 input (we use the size of the other models: 288 x 384 on NYU, 192 x 640 on KITTI), its 5 epochs on 14.1 M
+     images (we train 25 epochs on our ~25 k frames), bf16 (fp32 on Pascal, fp16 autocast on Volta and newer).
+     **The released code differs from the ZipDepth paper** (arXiv 2607.08771, sec. 4.1 and supplementary, checked 19/12);
+     we follow the code, declared decision (19/12):
+     - schedule: the paper trains in 3 stages, each from the previous checkpoint: 256² for 10 epochs (batch 192 / GPU,
+       peak lr 1e-3), 384² for 5 epochs (batch 128 / GPU, peak lr 1e-4), 512² for 3 epochs (batch 96 / GPU, peak lr
+       2.5e-4), on 2 GPUs; the code has one stage (384², 5 epochs, batch 96, lr 1e-3);
+     - lr schedule: the paper uses a linear warm-up over half an epoch, then cosine annealing to 1 % of the peak; the
+       code uses OneCycleLR (5 % warm-up from lr / 25, down to lr / 25 000);
+     - augmentation: the paper uses only a shorter-side resize, a random square crop and horizontal flip ("no additional
+       data augmentation"); the code also uses a plain resize (p = 0.5), channel shuffle and grayscale (p = 0.05);
+     - not in the paper, taken from the code only: optimizer (AdamW), weight decay 0.05, gradient clipping 1.0, bf16,
+       4 scales of the gradient loss, encoder from scratch (`pretrained=False`; the paper states it only for the
+       baselines);
+     - same in both: loss (median / MAD normalisation, SSI x 1 + gradient x 2), Depth Anything V2 Large pseudo-labels,
+       the 17-domain 14.1 M image pool (domain-balanced sampler: T = 0.2 in the supplementary, 0.1 in `default.json`;
+       not used here). The paper fine-tunes on neither NYU nor KITTI (zero-shot evaluation, least-squares alignment).
      Ground-truth `silog` is implemented as a reference only.
    - ZipDepth's output is affine-invariant inverse depth: its validation uses scale-and-shift, and its
      test numbers are read after scale-and-shift (median scaling is reported but not meaningful).

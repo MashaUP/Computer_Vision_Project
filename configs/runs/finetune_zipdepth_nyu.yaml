@@ -2,6 +2,8 @@
 # pseudo-depth: the ORIGINAL ZipDepth recipe (sota/zipdepth/configs/default.json, scripts/train.py,
 # zipdepth/data/transforms.py) where it can be followed: AdamW lr 1e-3 wd 0.05, OneCycleLR per step (pct 0.05,
 # div 25 / 1000), batch 96, grad clip 1.0, random crop or resize + flip + channel shuffle / grayscale, no colour jitter.
+# This is the released code, not the paper (arXiv 2607.08771 sec. 4.1: 3 resolution stages 256/384/512, warm-up +
+# cosine, crop + flip only): we follow the code, see docs/protocol.md.
 # Not followed: 5 epochs on 14.1 M images (we fine-tune on our frames), 384x384 (same input size as the other models),
 # bf16 (never used: fp16 autocast on Volta and newer, fp32 on Pascal), the encoder trained (protocol: frozen,
 # only cross_scale.low_to_high trains with the decoder; freeze_encoder: false = the unfrozen ablation).
