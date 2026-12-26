@@ -33,7 +33,7 @@ configs/           recipes (configs/lejepa/classic.yaml, dense.yaml)
 docker/            Dockerfile (cu118 for the lab GPUs, cu130 for an RTX 5070)
 scripts/alcor/     build, run and clean up containers on the ALCOR machines
 tests/             CPU tests (pytest)
-results/           small final tables only; phase-1 results in results/phase1_meter/
+results/           reference evaluations, FlexDepth pilot and phase-1 METER results
 docs/              protocol, how to work on the lab machines, references
 ```
 
@@ -53,18 +53,43 @@ Detailed checklist: [`docs/experimental_plan.md`](docs/experimental_plan.md).
 |---|---|
 | Repository restructure, common model interface, protocol metrics, container and lab scripts | done |
 | LeJEPA classic / dense in one code path; phase-1 recipes reproduce the exam code exactly (`scripts/verify_phase1_equivalence.py`) | done |
-| One trainer for pre-training and frozen-encoder fine-tuning, with checkpoint + resume | done (step-3 loss: photometric for FlexDepth/BoRe, ZipDepthLoss on Depth Anything V2 pseudo-depth for ZipDepth) |
+| One trainer for pre-training and frozen-encoder fine-tuning, with checkpoint + resume | done (photometric loss for FlexDepth, stage 1 for BoRe-Depth and ZipDepthLoss for ZipDepth) |
 | NYU complete download and labelled-frame extraction (`data/download/nyu.py`) | done on the lab (24,863 raw train triplets) |
 | FlexDepth on NYU, original trainer (`scripts/train_flexdepth_nyu.py`, lists from `data.download.nyu triplets`) | done on the lab (50 epochs, [`weights/flexdepth_n_nyu/`](weights/)); test numbers in [`results/step2_public/`](results/step2_public/) |
 | Public-weight loaders, strict (`models/public_weights.py`, `main.py eval-public`) | done |
-| Step-2 evaluation of the reference weights ([`results/step2_public/`](results/step2_public/)) | done (28/11): FlexDepth NYU / KITTI, BoRe-Depth NYU / KITTI, ZipDepth NYU / KITTI |
+| Step-2 evaluation of the reference weights ([`results/step2_public/`](results/step2_public/)) | six evaluations completed. The December report uses the corrected FlexDepth KITTI evaluation and additional ZipDepth runs at fine-tuning resolution |
 | KITTI preparation (`data/download/download_kitti.py --make_splits`) | done on the lab (28/11): 27,154 train triplets, 652 Eigen test pairs, leak-checked |
 | Depth Anything V2 pseudo-depth for ZipDepth (`scripts/make_pseudo_depth.py`) | done: NYU (28/11, 24,863 frames, 3.2 h on a 1080 Ti), KITTI (29/11, 27,154 frames, 13.1 h) |
 | Joint balanced NYU + KITTI data for LeJEPA pre-training (`dataset: joint`) | done (29/11), CPU-tested |
 | LeJEPA classic aligned with the official code (no gradient clipping, per-step schedule, BoRe weight decay 5e-2), six pre-training configs (`configs/runs/pretrain_*_joint_*.yaml`) | done (9/12), CPU-tested |
-| LeJEPA pre-trainings (6, NYU + KITTI together), decoder trainings (18 frozen + 18 unfrozen ablation), 1 seed | in progress: FlexDepth dense started (1/12), FlexDepth classic to redo with the corrected recipe |
+| LeJEPA pre-trainings (6, NYU + KITTI together), decoder trainings (18 frozen + 18 unfrozen ablation), 1 seed | 6/6 pre-trainings, 18/18 unfrozen runs including the FlexDepth pilot, 0/18 frozen runs |
 | Zero-shot evaluation (SUN RGB-D, DIODE or Virtual KITTI 2) | later |
-| NYU raw depth alignment | next |
+| NYU raw depth alignment | used for BoRe-Depth and ZipDepth validation |
+
+## Results as of 26 December 2026
+
+All six joint pre-trainings reached 50 epochs. The table shows test AbsRel for the unfrozen encoder runs
+with seed 0. Lower is better. FlexDepth and BoRe-Depth use median scaling. ZipDepth uses scale and shift
+on inverse depth. NYU has 654 test images and KITTI has 652 with improved ground truth.
+
+| Model | Dataset | Random | LeJEPA Classic | LeJEPA Dense |
+|---|---|---:|---:|---:|
+| FlexDepth-Nano | NYU | 0.2215 | **0.1984** | 0.2141 |
+| FlexDepth-Nano | KITTI | 0.1264 | **0.1102** | 0.1193 |
+| BoRe-Depth | NYU | **0.1633** | 0.16375 | 0.1682 |
+| BoRe-Depth | KITTI | 0.1136 | **0.0919** | 0.1023 |
+| ZipDepth-Base | NYU | 0.1565 | 0.1411 | **0.1300** |
+| ZipDepth-Base | KITTI | 0.1095 | 0.1024 | **0.1016** |
+
+Classic gives the lowest AbsRel for FlexDepth on both datasets and for BoRe-Depth on KITTI.
+On BoRe-Depth NYU, Random leads. The updated validation crop selects Classic epoch 79, whose test
+AbsRel is 0.26% higher than Random. Dense leads for ZipDepth,
+with an advantage over Classic of 0.0111 on NYU and 0.0009 on KITTI before rounding.
+FlexDepth uses the pilot's final checkpoint, BoRe-Depth uses the lowest validation AbsRel from stage 1,
+and ZipDepth uses epoch 25. The frozen-encoder comparison is pending.
+
+[Full report in Italian](risultati_lean_geometry_2026-12-26.md) with all seven metrics, relative changes,
+pre-training times and the effect of checkpoint selection on BoRe-Depth.
 
 ## Running
 ```bash

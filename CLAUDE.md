@@ -56,14 +56,14 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
 - `to_depth` uses min depth 0.1 m (Monodepth2 convention); `MIN_DEPTH=1e-3` is only for metrics and clamping.
 - Tests must run on CPU; add a test for any risky logic.
 
-## Status (9/12)
+## Status (26 December 2026)
 - LeJEPA classic aligned with the official code (9/12): no clipping, per-step schedule, BoRe weight decay 5e-2,
   recipe stored per run; the six pre-training configs in `configs/runs/` ran 2 CPU steps each on synthetic
-  NYU-size / KITTI-size frames. The FlexDepth classic run started on 1/12 predates this and is redone.
+  NYU-size / KITTI-size frames. The corrected FlexDepth Classic run is complete.
 - Split lists live in the data root (`<LG_DATA_ROOT>/splits/`, `/work/data/splits/` in the container), not in the repo;
   `--list splits/...` is resolved against the data root.
 - FlexDepth-Nano retrained on NYU with `train_flexdepth_nyu.py` on the lab (50 epochs, `weights/flexdepth_n_nyu/`).
-- Step 2 (reference weights, CPU, 28/11): all six runs done (FlexDepth NYU / KITTI, BoRe-Depth NYU / KITTI,
+- Step 2 (reference weights, initial CPU runs on 28/11): all six runs done (FlexDepth NYU / KITTI, BoRe-Depth NYU / KITTI,
   ZipDepth NYU / KITTI), JSON + `summary.csv` in `results/step2_public/` (protocol, weight SHA-256 and README
   comparison in its README). BoRe NYU matches its README; KITTI numbers are on the 652 improved-GT split, not
   comparable with the raw-LiDAR Eigen tables of BoRe and FlexDepth. Released checkpoints are on the lab in
@@ -78,7 +78,7 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
   path of the train lists.
 - NYU: 24,863 train triplets (the `.bak` lists from before the `ppm_ok` fix were removed on 29/11).
 
-## Lab right now (9/12)
+## Lab setup
 - **Two machines** (`docs/alcor.md`), each with its own folder:
   - **Tower GTX** (`alcor-gtx`): `/mnt/hdd2/masciarelli`; 1080 / 1080 Ti in fp32, 15 GB of RAM. Data on the SSD:
     `/mnt/hdd2/masciarelli/data` is a symlink to `/mnt/ssd2/masciarelli/data` (88 GB: every file named in the split
@@ -88,28 +88,20 @@ experimental protocol in `docs/protocol.md`, checklist in `docs/experimental_pla
     `BASE=/mnt/hdd2/$USER scripts/alcor/run.sh ...`.
   - **Tower Titan** (since 2/12): 4x TITAN V (12 GB, fp16 autocast), 125 GB of RAM, hard disks only;
     `/mnt/hhd3/masciarelli`, the default `BASE` of `run.sh`.
-- Started on 1/12 on the GTX (Luca): `pretrain_flexdepth_joint_dense` (dense recipe unchanged: it finishes or resumes
-  as it is; it reads `data_hdd/`, keep it until the run ends) and `pretrain_flexdepth_joint_classic`, to **redo**
-  with the corrected classic recipe: stop it if it still runs, move its run directory away
-  (e.g. `mv runs/pretrain_flexdepth_joint_classic runs/old_pretrain_flexdepth_joint_classic`), then launch
-  `configs/runs/pretrain_flexdepth_joint_classic.yaml` (resuming the old directory is refused: its config clips).
-- Test-set evaluations and list generation run on CPU (`run.sh cpu ...`), no booking.
+- Tower Titan completed all six joint pre-trainings (50 epochs, batch 64) and 18 unfrozen fine-tunings.
+  See the [26 December report](risultati_lean_geometry_2026-12-26.md) for seed 0 metrics and lab paths.
+  FlexDepth is a pilot. BoRe-Depth uses the lowest validation AbsRel from stage 1.
+  The 26 December NYU audit confirmed RGB and DAv2 alignment and retained all 1,025 validation pairs.
+  Re-evaluating the 300 checkpoints with the updated crop selected epochs 87 (Random), 79 (Classic)
+  and 96 (Dense). The Classic result at epoch 99 documents the previous selection.
+  ZipDepth uses epoch 25. The four ZipDepth Classic and Dense tests ran on TITAN V with fp16 autocast.
+- The report uses the corrected FlexDepth KITTI reference from `runs/re32_public/` and the ZipDepth
+  references at fine-tuning resolution from `runs/eval_pub_zip_*/stdout.log`.
 - On the lab the repository is only updated with `git pull` (no edits there); outputs go to
   `runs/` and `cache/`, and results reach `results/` through a PR.
 
 ## Next steps
-1. Pre-trainings with the six configs (one job per booked GPU): redo FlexDepth classic (see above), then ZipDepth and
-   BoRe, classic and dense. A few steps on CPU on the lab with the real lists first if a config is new there
-   (no booking): `--set max_steps_per_epoch=2 epochs=1 batch_size=4 device=cpu name=<test name>`.
-2. From the first real runs: batch size that fits (fp32 on the GTX, fp16 on the Titan), time per epoch, then the
-   GPU-credit plan for the 6 pre-trainings + 36 fine-tunings (18 frozen + 18 unfrozen).
-3. BatchNorm frames: **decided** (29/11 random arm, 9/12 LeJEPA arms too): both arms re-estimate BatchNorm on the
-   joint pre-training frames (`bn_lists`, `bn_image_size` in every fine-tuning config), on NYU and KITTI fine-tuning.
-4. NYU frames (9/12): pre-training, BatchNorm and fine-tuning all read the rectified PNGs; `nyu/rect` must cover
-   `splits/nyu_raw_frames_stride10.txt` (`scripts/train_flexdepth_nyu.py --make-png --list <list>`), a missing PNG is an error.
 
-## Open items
-- Step-3 loss: `photometric` (FlexDepth), `bore` (BoRe, configs `finetune_bore_{nyu,kitti}.yaml`, batch 8 to tune;
-  BoRe input is ImageNet-normalised since 14/12, eval-public BoRe regenerated) and `zipdepth` (ZipDepth) implemented; ZipDepth `cross_scale.low_to_high`
-  is trained with the decoder in both. Not yet run as a training job on GPU.
-- `make_views` takes ~65% of a training step on CPU; not measured on GPU yet.
+1. Run the 18 frozen-encoder fine-tunings in [the experimental plan](docs/experimental_plan.md).
+   Use the same joint NYU and KITTI frames for BatchNorm recalibration in every arm (`bn_lists`).
+2. Compare frozen and unfrozen runs within each model and dataset under matched settings.

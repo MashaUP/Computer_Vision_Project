@@ -20,6 +20,11 @@ Numbers measured on the pinned commits (`tests/test_baselines.py`). Decoders dif
 so LeJEPA gains are compared **within** each model, not across models.
 
 ## Steps (per model)
+
+The [26 December report](../risultati_lean_geometry_2026-12-26.md) covers the unfrozen runs with seed 0.
+The FlexDepth pilot predates NYU depth validation. The BoRe-Depth runs predate the 19 December changes
+to NYU validation and the horizontal flip. The protocol below describes the current implementation.
+
 1. **Public weights**, evaluated on the test sets without retraining (FlexDepth on NYU: retrained by us).
 2. **LeJEPA pre-training** of the encoder on the deepest map (stride 32), **once per model and variant on
    NYU raw and KITTI raw together** (decided 28/11, replaces "one pre-training per dataset"), with test and
@@ -173,7 +178,10 @@ constants of `camera_params.m` copied digit for digit; `project_depth_map.m` (de
 -> metric depth `351.3 / (1092.5 - d)`, depth plane -> depth world -> RGB world -> RGB plane, z-buffer, `maxDepth` 10 m); RGB
 undistorted with the same camera and the same 16 px crop as the PNG cache. Our choices: each RGB frame (the primary stream)
 gets the `d-*.pgm` nearest in time and is dropped if it is more than 0.1 s away (`INDEX.txt` is not read: the toolbox matches
-by the timestamps in the file names); stride 10 as `nyu_raw_frames_stride10.txt`. The 654 labelled test frames are untouched.
+by the timestamps in the file names); stride 10 as `nyu_raw_frames_stride10.txt`. Since 19 December, the Eigen crop
+on the rectified frame uses rows 29:448 and columns 25:585 in Python slice notation. The 16 px border removal
+cuts off the last seven rows of the original crop. The list excludes pairs with fewer than 1,000 valid pixels
+in this region. The 654 labelled test frames use the original crop.
 
 ## Fairness rules
 - Same test sets (NYU 654, KITTI 652 annotated), same crops (Eigen / Garg) and depth caps (10 m / 80 m).

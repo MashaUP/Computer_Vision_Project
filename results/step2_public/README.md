@@ -1,13 +1,27 @@
 # Step 2: reference weights on the unified protocol
 
 Released (FlexDepth-Nano KITTI, BoRe-Depth, ZipDepth) and step-1 (FlexDepth-Nano NYU) weights, evaluated with no
-retraining by `python main.py eval-public` on the ALCOR lab machine, CPU only, on 28/11/2026. Lab repository at
+retraining by `python main.py eval-public` on the ALCOR lab machine, initially on CPU on 28/11/2026. Lab repository at
 `fa15b1e`, and at `afcff69` (PR #9, profiler buffers dropped by the FlexDepth loader) for FlexDepth-Nano KITTI.
 
 | File | Contents |
 |---|---|
-| `<model>_<dataset>.json` | output of `eval-public --out`, copied unchanged from `/mnt/hdd2/masciarelli/runs/eval_public/` (SHA-256 checked after the copy) |
+| `<model>_<dataset>.json` | output of `eval-public --out` at the resolutions below, including the 14 December BoRe-Depth reruns |
 | `summary.csv` | one row per run and alignment, generated from the JSON files: `python scripts/summarize_eval_public.py results/step2_public` |
+
+## Reference values used in the 26 December report
+
+The [December report](../../risultati_lean_geometry_2026-12-26.md) uses the corrected FlexDepth KITTI
+evaluation from `runs/re32_public/flexdepth_kitti.json` (9 December). The conversion uses a 100 m
+disparity range before the 80 m evaluation cap. The report also includes ZipDepth at the fine-tuning
+resolutions from the 20 December GPU logs. The JSON files here and `summary.csv` retain the original
+FlexDepth KITTI evaluation and the original ZipDepth input sizes.
+
+| Model | Dataset | Input (H×W) | Alignment | AbsRel | δ1 |
+|---|---|---|---|---:|---:|
+| FlexDepth-Nano | KITTI | 192×640 | median | 0.0811 | 0.9238 |
+| ZipDepth-Base | NYU | 288×384 | scale_shift | 0.0981 | 0.9047 |
+| ZipDepth-Base | KITTI | 192×640 | scale_shift | 0.0882 | 0.9151 |
 
 ## Protocol (`evaluation/metrics.py`, `Trainer.evaluate`)
 - **Test sets:** NYU Depth V2, the 654 labelled test images (`splits/nyu_labeled_test.txt`). KITTI, the 652-frame
@@ -99,12 +113,6 @@ scripts/alcor/run.sh cpu eval_bore_kitti python3 main.py eval-public --model bor
 scripts/alcor/run.sh cpu eval_zip_nyu    python3 main.py eval-public --model zipdepth  --dataset nyu   --weights sota/zipdepth/checkpoints/zipdepth_base.pth --test-list splits/nyu_labeled_test.txt --image-size 384 512  --device cpu --out /work/runs/eval_public/zipdepth_nyu.json
 scripts/alcor/run.sh cpu eval_zip_kitti  python3 main.py eval-public --model zipdepth  --dataset kitti --weights sota/zipdepth/checkpoints/zipdepth_base.pth --test-list splits/kitti_eigen_test.txt --image-size 384 1280 --device cpu --out /work/runs/eval_public/zipdepth_kitti.json
 ```
-
-> **To regenerate (9/12):** the FlexDepth-Nano KITTI numbers predate a fix in `evaluate_public`. The released weights were
-> trained with a disparity range of 0.1-100 m and `evaluate_depth.py` converts with 100 m before capping at 80 m; our
-> evaluation converted with 80 m (far pixels off by up to ~11%). `training.trainer.PUBLIC_RANGE` now uses 100 m. Re-run
-> `eval-public --model flexdepth --dataset kitti` on the lab and `scripts/summarize_eval_public.py`. NYU and the other
-> models are not affected.
 
 > **BoRe-Depth regenerated (14/12):** the wrapper used to normalise the input with mean 0.45 / std 0.225; the released
 > BoRe-Depth inference (`sota/bore_depth/datasets/transforms.py`) uses the ImageNet statistics, now used by

@@ -11,7 +11,7 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
 - [x] **Step-3 decoder loss agreed** (28/11; it replaces option A, "photometric for all", and option B, "GT depth on the labelled frames only")
   - [x] FlexDepth-Nano: photometric self-supervised loss on NYU raw / KITTI raw triplets (`loss: photometric`)
   - [x] BoRe-Depth: stage 1 of its paper, `L_view + L_geo + L_bnd` with Depth Anything V2 pseudo-depth (`loss: bore`, 14/12; stage 2 not reproducible: unreleased MPViT segmentation encoder)
-  - [ ] Pseudo-depth for `loss: bore` on the lab (same `make_pseudo_depth.py` run as ZipDepth: NYU and KITTI triplet targets are already done)
+  - [x] Pseudo-depth for `loss: bore` on the lab (same `make_pseudo_depth.py` run as ZipDepth: NYU and KITTI triplet targets are already done)
   - [x] ZipDepth-Base: its own `ZipDepthLoss` on Depth Anything V2 Large pseudo-depth, as in its original distillation (`loss: zipdepth`, PR #4)
   - [x] Ground-truth `silog` kept as a reference only
 - [x] **Test sets and unified evaluation protocol**
@@ -19,7 +19,7 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
   - [x] Metrics after *median scaling* and after *scale-and-shift*
 - [x] **Training data lists** (in `<data root>/splits/`)
   - [x] NYU raw: 24,863 train triplets, ~5% of the non-test scenes held out for validation
-  - [ ] NYU validation pairs (14/12, SC-DepthV3 style): raw Kinect depth projected on the rectified RGB, `python -m data.download.nyu val-pairs` (CPU), then copy `nyu/rect*` and the list to the GTX SSD
+  - [x] NYU validation pairs (14/12, SC-DepthV3 style): raw Kinect depth projected on the rectified RGB, `python -m data.download.nyu val-pairs` (CPU). Used on Tower Titan for BoRe-Depth and ZipDepth
   - [x] KITTI raw: 27,154 train triplets (109 drives), 14 validation drives, 28 Eigen test drives excluded; leak-checked on 28/11
 - [x] **Common trainer** (based on FlexDepth)
   - [x] Remove the method-specific heuristics
@@ -56,26 +56,20 @@ Tick a box in the same commit that completes the item. Protocol details: [`proto
   - [x] Every batch half NYU, half KITTI (`BalancedEpochSampler`: larger list once per epoch, smaller one cycled)
   - [x] Same input for both: NYU frame resized as today (4:3, e.g. 288×384); KITTI random 4:3 crop (375×500) then the same resize; then the LeJEPA views (Depth Anything V2 recipe with a 4:3 crop)
   - [x] CPU tests (`tests/test_trainer.py`), and 2 joint pre-training steps on CPU for each encoder and variant on synthetic NYU-size / KITTI-size frames (29/11)
-  - [ ] A few steps on CPU on the lab with the real lists (no booking), then the first real pre-training (time per epoch, batch size that fits in fp32)
+  - [x] Completed all six runs on the lab at batch 64. See the report for the recorded epoch times.
 - [x] **LeJEPA classic aligned with the official recipe** (audit 8/12, corrections agreed with Claudio on 9/12; `docs/protocol.md`, *LeJEPA recipes*)
   - [x] No gradient clipping (the recipe requires `grad_clip: 0` and the trainer refuses a classic run that clips)
   - [x] Warm-up + cosine stepped every batch, down to lr / 1000 (`sched_interval: step`); dense keeps the per-epoch schedule of METER
   - [x] Weight decay 5e-2 for BoRe-Depth (MPViT is a transformer), 5e-4 for the CNN encoders (`by_model` in the recipe)
   - [x] Declared, not changed: 2 + 6 views on every encoder, warm-up 10 epochs, fp32 / fp16, batch and epochs; projector size (classic ~23-26× dense) as a limitation
   - [x] Each pre-training stores its resolved recipe (`recipe.yaml`, checkpoint); a resume with a changed recipe is refused
-- [x] **The six run configs** `configs/runs/pretrain_<flexdepth|zipdepth|bore>_joint_<classic|dense>.yaml`, identical except name, model, variant, recipe and `grad_clip` (`tests/test_pretrain_configs.py`); 2 CPU steps each on synthetic NYU-size / KITTI-size frames (9/12)
-- [ ] **FlexDepth-Nano (YOLO11-N)**
-  - [ ] **LeJEPA classic** pre-training (pooled embedding): **to redo** with the corrected recipe (the run started on 1/12 clipped gradients and stepped the schedule per epoch)
-  - [ ] **LeJEPA dense** pre-training (4×4 grid): started on 1/12 (Luca, Tower GTX)
-- [ ] **ZipDepth-Base (QARep CNN)**
-  - [ ] **LeJEPA classic** pre-training (pooled embedding)
-  - [ ] **LeJEPA dense** pre-training (4×4 grid)
-- [ ] **BoRe-Depth (MPViT-Tiny)** (note: ~15 img/GPU in `fp32`)
-  - [ ] **LeJEPA classic** pre-training (pooled embedding)
-  - [ ] **LeJEPA dense** pre-training (4×4 grid)
+- [x] **The six run configs** `configs/runs/pretrain_<flexdepth|zipdepth|bore>_joint_<classic|dense>.yaml`, identical except name, model, variant, recipe, `grad_clip` and BoRe-Depth gradient checkpointing (`tests/test_pretrain_configs.py`); 2 CPU steps each on synthetic NYU-size / KITTI-size frames (9/12)
+- [x] **FlexDepth-Nano (YOLO11-N)**, Classic with the corrected schedule and Dense
+- [x] **ZipDepth-Base (QARep CNN)**, Classic and Dense
+- [x] **BoRe-Depth (MPViT-Tiny)**, Classic and Dense with per-block gradient checkpointing
 
-One pre-training per model and variant on both datasets, 1 seed: **6 in total**. The first real run also gives
-the time per epoch for the GPU-credit plan.
+Each of the six runs completed 50 epochs and 42,800 steps. The [26 December report](../risultati_lean_geometry_2026-12-26.md)
+records the timing and loss for each recipe.
 
 ### 3.2 Decoder-only fine-tuning with a frozen encoder (1 seed per arm for now)
 For every model, **separately on NYU and on KITTI**, with the same jointly pre-trained encoder: same trainer,
@@ -101,18 +95,21 @@ together with the decoder. Loss as decided in section 0.
 The 18 runs of 3.2 again with `freeze_encoder: false`: encoder trained together with the decoder, same learning
 rate (one parameter group), BatchNorm in train mode; everything else unchanged.
 
-- [ ] **FlexDepth-Nano** (NYU and KITTI): Random, LeJEPA classic, LeJEPA dense
-- [ ] **ZipDepth-Base** (NYU and KITTI): Random, LeJEPA classic, LeJEPA dense
-- [ ] **BoRe-Depth** (NYU and KITTI): Random, LeJEPA classic, LeJEPA dense
-
-**18 more trainings** (36 fine-tunings in total).
+- [x] **FlexDepth-Nano** (NYU and KITTI), six pilot runs. The NYU runs predate depth validation.
+- [x] **ZipDepth-Base** (NYU and KITTI), six runs evaluated at epoch 25.
+- [x] **BoRe-Depth** (NYU and KITTI), six stage-1 runs evaluated at the best validation epoch and at epoch 100.
+- [x] Verify BoRe-Depth NYU after the 19 December changes. On 26 December the lab checked the dimensions of
+  all 24,863 RGB and pseudo-depth pairs, inspected seven frames and re-evaluated all 300 checkpoints.
+  The validation list retained all 1,025 pairs. The new crop selected epochs 87, 79 and 96 for Random,
+  Classic and Dense respectively. Only Classic changed, from epoch 99 to 79.
 
 ## 4. Final evaluation and comparative analysis
-- [ ] Evaluate every step-3 checkpoint on NYU (654) and KITTI (652) with the unified protocol
-- [ ] Collect the step-3 results (*median scaling* and *scale-and-shift*; 1 seed for now, mean ± std if seeds are added)
-- [ ] Compare results **within each model** (no cross-model comparison: the decoders differ by ~20×)
-  - [ ] Place **LeJEPA classic** and **LeJEPA dense** between **Random** (lower bound) and **released weights / steps 1–2** (reference)
-  - [ ] **Classic vs dense** per architecture and per domain (NYU vs KITTI)
+
+- [x] Collect the 18 unfrozen test results with both alignments and compare the three initialisations within each
+  model and dataset. The [26 December report](../risultati_lean_geometry_2026-12-26.md) includes the corrected
+  FlexDepth KITTI reference and the ZipDepth references at fine-tuning resolution.
+- [ ] Evaluate the 18 frozen runs and compare them with the unfrozen runs under matched settings.
+- [ ] Estimate variability across seeds if additional runs are available.
 
 ## 5. Later: zero-shot evaluation on unseen datasets
 After the main results (Claudio, 28/11: "maybe later"): evaluate on a dataset never seen in pre-training or
