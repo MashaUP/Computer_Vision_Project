@@ -1,0 +1,40 @@
+task: finetune
+name: ftu32_flexdepth_kitti_classic_indomain
+model: flexdepth
+variant: n
+dataset: kitti
+init: lejepa
+encoder_ckpt: /work/runs/pretrain_flexdepth_kitti_classic/encoder.pt
+loss: photometric
+smooth_weight: 0.001
+pose_pretrained: true
+train_list: splits/kitti_raw_triplets_train.txt
+val_list: splits/kitti_labeled_val.txt
+image_size:
+- 192
+- 640
+train_max_depth: 100.0
+optimizer: nadam
+lr: 0.0001
+scheduler: step
+scheduler_step_size: 15
+scheduler_gamma: 0.1
+grad_clip: 10.0
+batch_size: 12
+epochs: 30
+stage2_epochs: 20
+stage2_start_opt_epoch: 29
+stage2_teacher0_epoch: 2
+stage2_gamma: 0.8
+var_net: true
+dy_mu: true
+seed: 0
+bn_lists:
+  kitti: splits/kitti_raw_frames.txt
+bn_image_size:
+- 288
+- 384
+freeze_encoder: false
+precision: fp32
+select_best: false
+bn_recal_batches: 200

@@ -1,0 +1,18 @@
+task: pretrain
+name: pretrain_flexdepth_nyu_classic
+model: flexdepth
+variant: n
+dataset: nyu
+recipe: classic
+image_size:
+- 288
+- 384
+batch_size: 64
+grad_clip: 0.0
+num_workers: 4
+seed: 0
+train_list: splits/nyu_raw_frames_stride10.txt
+precision: fp32
+epochs: 50
+warmup_epochs: 10
+max_steps_per_epoch: 856
